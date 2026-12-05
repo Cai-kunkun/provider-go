@@ -17,7 +17,7 @@ dependencies {
     implementation(project(":database"))
 
     implementation(compose.desktop.currentOs)
-    implementation(compose.material3)
+    implementation(libs.compose.material3)
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.coroutines.swing)
 
@@ -39,7 +39,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)
             packageName = "provider-go"
-            packageVersion = "0.3.8"
+            packageVersion = "0.3.9"
             description = "Manage AI API providers and expose a unified local API gateway."
             vendor = "provider-go"
 

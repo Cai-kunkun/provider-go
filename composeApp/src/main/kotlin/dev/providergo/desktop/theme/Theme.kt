@@ -1,6 +1,6 @@
 package dev.providergo.desktop.theme
 
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -89,17 +89,47 @@ public object Spacing {
 }
 
 /**
- * Wraps content in the provider-go Material 3 theme.
+ * Wraps content in the provider-go Material 3 Expressive theme.
  *
- * @param darkTheme whether to use the dark color scheme.
+ * @param darkTheme whether to use the dark colour scheme.
+ * @param seedColor the ARGB colour the whole scheme derives from. `null` keeps
+ *   the built-in hand-tuned indigo, which is what earlier versions shipped.
+ *
+ * A seed is re-derived on every theme change rather than cached: the tonal
+ * palettes cost a few hundred HCT solves, which is imperceptible next to a
+ * composition pass, and caching would put a mutable table behind a global.
  */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 public fun ProviderGoTheme(
     darkTheme: Boolean,
+    seedColor: Int? = null,
     content: @Composable () -> Unit,
 ) {
-    MaterialTheme(
-        colorScheme = if (darkTheme) DarkColors else LightColors,
+    val scheme = if (seedColor == null) {
+        if (darkTheme) DarkColors else LightColors
+    } else {
+        androidx.compose.runtime.remember(seedColor, darkTheme) {
+            colorSchemeFrom(
+                dev.providergo.core.theme.SeedColors.from(seedColor, dark = darkTheme),
+                dark = darkTheme,
+            )
+        }
+    }
+    MaterialExpressiveTheme(
+        colorScheme = scheme,
+        motionScheme = androidx.compose.material3.MotionScheme.expressive(),
+        shapes = ExpressiveShapes,
         content = content,
     )
 }
+
+/**
+ * The Expressive corner scale.
+ *
+ * Numerically the same as the baseline scale for the five shared tiers — the
+ * visible Expressive change is motion, not corner size — but spelled out so a
+ * future graphics-shapes upgrade has one place to hook into.
+ */
+private val ExpressiveShapes: androidx.compose.material3.Shapes
+    @Composable get() = androidx.compose.material3.Shapes()

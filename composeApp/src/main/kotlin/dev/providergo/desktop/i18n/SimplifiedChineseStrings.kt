@@ -181,6 +181,11 @@ internal object SimplifiedChineseStrings : Strings {
     override val languageEnglish = "English"
     override val languageChinese = "简体中文"
     override val languageHint = "立即生效；「跟随系统」会随操作系统语言切换。"
+    override val accentLabel = "主题色"
+    override val accentHint = "任选一个颜色，整个界面都会跟着它变化，明暗两套都自动生成。"
+    override val accentDefault = "默认"
+    override val accentHue = "色相"
+    override val accentPreview = "预览"
     override val sectionRetry = "重试策略"
     override val retryDescription =
         "故障转移会对认证、限流、服务器、连接与超时失败进行重试。" +

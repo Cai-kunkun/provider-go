@@ -181,6 +181,11 @@ internal object TraditionalChineseStrings : Strings {
     override val languageEnglish = "English"
     override val languageChinese = "繁體中文"
     override val languageHint = "立即生效；「跟隨系統」會依作業系統語系切換。"
+    override val accentLabel = "主題色"
+    override val accentHint = "任選一個顏色，整個介面都會跟著它變化，明暗兩套都自動產生。"
+    override val accentDefault = "預設"
+    override val accentHue = "色相"
+    override val accentPreview = "預覽"
     override val sectionRetry = "重試策略"
     override val retryDescription =
         "容錯會針對驗證、限流、伺服器、連線與逾時失敗重試。" +

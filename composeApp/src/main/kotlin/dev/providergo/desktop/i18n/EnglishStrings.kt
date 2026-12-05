@@ -183,6 +183,11 @@ internal object EnglishStrings : Strings {
     override val languageEnglish = "English"
     override val languageChinese = "繁體中文"
     override val languageHint = "Applies immediately. System follows your OS locale."
+    override val accentLabel = "Accent"
+    override val accentHint = "Pick any colour; the whole UI is derived from it, in light and dark."
+    override val accentDefault = "Default"
+    override val accentHue = "Hue"
+    override val accentPreview = "Preview"
     override val sectionRetry = "Retry policy"
     override val retryDescription =
         "Failover retries authentication, rate-limit, server, connect and timeout failures. " +

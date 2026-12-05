@@ -12,6 +12,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -102,6 +103,11 @@ internal fun SettingsPage(
                         s.languageHint,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+
+                    AccentPicker(
+                        seedColor = settings.seedColor,
+                        onSeedChange = { onSettingsChange(settings.copy(seedColor = it)) },
                     )
                 }
             }
@@ -205,5 +211,108 @@ internal fun SettingsPage(
                 }
             }
         }
+    }
+}
+
+/**
+ * Picks the seed colour the whole UI is derived from.
+ *
+ * A hue slider rather than a free colour wheel: the scheme generator only
+ * meaningfully varies with hue (it fixes chroma per role), so a slider exposes
+ * exactly the one degree of freedom the theme actually has, and cannot produce
+ * an unreadable low-chroma seed by accident.
+ */
+@Composable
+private fun AccentPicker(seedColor: Int?, onSeedChange: (Int?) -> Unit) {
+    val s = strings
+    val defaultSeed = 0xFF4956A3.toInt()
+    val current = seedColor ?: defaultSeed
+    val scheme = androidx.compose.runtime.remember(current) {
+        dev.providergo.core.theme.SeedColors.from(current, dark = false)
+    }
+    val hue = androidx.compose.runtime.remember(current) {
+        dev.providergo.core.theme.Hct.fromInt(current).hue.toFloat()
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(Spacing.Small)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                s.accentLabel,
+                style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.width(110.dp),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.Small)) {
+                // A few one-tap presets, then the slider for anything else.
+                AccentSwatch(androidx.compose.ui.graphics.Color(scheme.primary), selected = seedColor == null) { onSeedChange(null) }
+                listOf(0xFF2E7D32.toInt(), 0xFFB3261E.toInt(), 0xFF6D4C41.toInt(), 0xFF00695C.toInt()).forEach { preset ->
+                    AccentSwatch(
+                        swatch = androidx.compose.ui.graphics.Color(preset),
+                        selected = seedColor == preset,
+                        onClick = { onSeedChange(preset) },
+                    )
+                }
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(s.accentHue, style = MaterialTheme.typography.bodySmall, modifier = Modifier.width(110.dp))
+            androidx.compose.material3.Slider(
+                value = hue,
+                onValueChange = { value ->
+                    // Rebuild from the hue at the theme's own chroma so dragging
+                    // never collapses to grey.
+                    val argb = dev.providergo.core.theme.Hct.from(value.toDouble(), 48.0, 40.0).argb
+                    onSeedChange(argb)
+                },
+                valueRange = 0f..360f,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(s.accentPreview, style = MaterialTheme.typography.bodySmall, modifier = Modifier.width(110.dp))
+            Surface(
+                color = androidx.compose.ui.graphics.Color(scheme.primaryContainer),
+                shape = MaterialTheme.shapes.large,
+            ) {
+                Text(
+                    s.accentLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = androidx.compose.ui.graphics.Color(scheme.onPrimaryContainer),
+                    modifier = Modifier.padding(horizontal = Spacing.Medium, vertical = Spacing.Small),
+                )
+            }
+        }
+        Text(
+            s.accentHint,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun AccentSwatch(
+    swatch: androidx.compose.ui.graphics.Color,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val s = strings
+    Surface(
+        color = swatch,
+        shape = MaterialTheme.shapes.small,
+        onClick = onClick,
+        border = if (selected) {
+            androidx.compose.foundation.BorderStroke(2.dp, MaterialTheme.colorScheme.onSurface)
+        } else {
+            null
+        },
+        modifier = Modifier.width(56.dp),
+    ) {
+        Text(
+            if (selected) s.accentDefault else "",
+            style = MaterialTheme.typography.labelSmall,
+            color = androidx.compose.ui.graphics.Color.White,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = Spacing.ExtraSmall, vertical = Spacing.ExtraSmall),
+        )
     }
 }

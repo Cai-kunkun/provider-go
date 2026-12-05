@@ -70,7 +70,7 @@ internal class MockUpstream : AutoCloseable {
 
     fun count(): Int = requests.size
 
-    private fun serve(client: Socket) = client.use { socket ->
+    private fun serve(client: Socket): Unit = client.use { socket ->
         val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.ISO_8859_1))
         val requestLine = reader.readLine() ?: return
         val parts = requestLine.split(' ')

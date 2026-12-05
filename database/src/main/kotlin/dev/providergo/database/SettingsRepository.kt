@@ -32,6 +32,10 @@ public class SettingsRepository internal constructor(
                 ?: defaults.maxKeyAttemptsPerProvider,
             maxProviderAttempts = values["maxProviderAttempts"]?.toIntOrNull()
                 ?: defaults.maxProviderAttempts,
+            // Stored as an unsigned hex string so the ARGB value survives the
+            // round trip without sign confusion.
+            seedColor = values["seedColor"]?.toLongOrNull(16)?.toInt()
+                ?: defaults.seedColor,
         ).sanitized()
     }
 
@@ -48,6 +52,7 @@ public class SettingsRepository internal constructor(
             put("upstreamRequestTimeoutMillis", sanitized.upstreamRequestTimeoutMillis.toString())
             put("maxKeyAttemptsPerProvider", sanitized.maxKeyAttemptsPerProvider.toString())
             put("maxProviderAttempts", sanitized.maxProviderAttempts.toString())
+            sanitized.seedColor?.let { put("seedColor", it.toUInt().toString(16)) }
         }
     }
 

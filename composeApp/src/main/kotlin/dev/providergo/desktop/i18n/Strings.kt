@@ -244,6 +244,13 @@ internal interface Strings {
     val languageEnglish: String
     val languageChinese: String
     val languageHint: String
+    // Accent / seed colour
+    val accentLabel: String
+    val accentHint: String
+    val accentDefault: String
+    /** Label for a hue slider that picks the seed colour. */
+    val accentHue: String
+    val accentPreview: String
     val sectionRetry: String
     val retryDescription: String
     val fieldMaxKeyAttempts: String

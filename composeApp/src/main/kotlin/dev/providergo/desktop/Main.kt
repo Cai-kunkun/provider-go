@@ -150,7 +150,7 @@ internal fun runDesktop() {
             visible = windowVisible,
             title = AppInfo.NAME,
         ) {
-            ProviderGoTheme(darkTheme = isDark) {
+            ProviderGoTheme(darkTheme = isDark, seedColor = settings.seedColor) {
                 androidx.compose.runtime.CompositionLocalProvider(
                     LocalStrings provides stringsFor(settings.language),
                 ) {
