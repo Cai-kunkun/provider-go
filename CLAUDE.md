@@ -67,5 +67,5 @@ curl -s 127.0.0.1:8787/health     # must show the new version
   gateway (`curl 127.0.0.1:8787/v1/models`), which uses the stored key.
 - The user's shell commands run outside the repo; after `pacman -U` always
   `hash -r` mentally assumes the old binary until re-resolved.
-- Discrete releases so far: 0.1.0 → 0.1.7. Keep the version bump and the
+- Discrete releases so far: 0.1.0 → 0.1.9. Keep the version bump and the
   install in the same turn as the change.
