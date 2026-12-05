@@ -94,34 +94,29 @@ public class GatewaySupervisor(
         runCatching {
             instanceStore.delete()
 
-            if (isPackagedApp()) {
-                // jpackage's native launcher cannot reliably fork a child JVM, and the
-                // bundled runtime has no `bin/java`. Host the gateway inside this
-                // process instead; it still outlives the window and is re-attachable
-                // through the instance file.
-                log.info("Packaged runtime detected; hosting the gateway in-process")
-                val started = InProcessGateway.run(
-                    host = host,
-                    port = port,
-                    instanceFile = instanceFile,
-                    dataDir = autoStartDataDir,
-                )
-                inProcess = started.handle
-                _state.value = GatewayState.Running(started.info, owned = true)
-                beginMonitoring()
-                return@runCatching
-            }
+            // `setsid` puts the child in a new session and process group, so signals
+            // aimed at the GUI (Ctrl+C, terminal teardown) never reach the gateway.
+            val baseCommand = buildCommand(host, port, autoStartDataDir)
+            val command = resolveOnPath("setsid")?.let { listOf(it) + baseCommand } ?: baseCommand
+            log.info("Spawning gateway: exe={} args={}", File(baseCommand.first()).name, baseCommand.size - 1)
 
-            val command = buildCommand(host, port, autoStartDataDir)
-            log.info("Spawning gateway: exe={} args={}", File(command.first()).name, command.size - 1)
-            val builder = ProcessBuilder(command).redirectErrorStream(true)
+            val logFile = gatewayLogFile()
+            val builder = ProcessBuilder(command)
+                .redirectErrorStream(true)
+                // Write the child's output to a file rather than a pipe: if the GUI
+                // exits, a pipe would close, the child would get SIGPIPE on its next
+                // log write and die. A file keeps the gateway fully detached.
+                .redirectOutput(ProcessBuilder.Redirect.appendTo(logFile))
+                .redirectInput(ProcessBuilder.Redirect.from(File("/dev/null")))
             workingDirectory?.let(builder::directory)
             val spawned = builder.start()
-            scope.launch { spawned.inputStream.bufferedReader().forEachLine { line -> log.debug("[gateway] {}", line) } }
+
             process = spawned
 
             val info = awaitInstanceFile(spawned)
-                ?: throw IllegalStateException("Gateway did not publish an instance file in time")
+                ?: throw IllegalStateException(
+                    "Gateway did not publish an instance file in time; see $logFile",
+                )
 
             _state.value = GatewayState.Running(info, owned = true)
             beginMonitoring()
@@ -191,6 +186,14 @@ public class GatewaySupervisor(
         }
     }
 
+    /** Path of the gateway child's log file, next to the instance file. */
+    private fun gatewayLogFile(): File {
+        val dir = instanceFile.toAbsolutePath().parent ?: Path.of(".")
+        return dir.resolve("gateway.log").toFile().apply {
+            parentFile?.let { java.nio.file.Files.createDirectories(it.toPath()) }
+        }
+    }
+
     private fun isAlive(info: InstanceInfo): Boolean {
         // A gateway process we spawned: prefer the process handle.
         process?.let { if (!it.isAlive) return false }
@@ -210,11 +213,16 @@ public class GatewaySupervisor(
     }
 
     /**
-     * Builds the command that launches a gateway JVM.
+     * Builds the command that launches the gateway as an independent process.
      *
-     * A jpackage app image ships a trimmed runtime without a `bin/java` launcher,
-     * so the app's own executable is re-used with `--gateway`. When a real JDK is
-     * available the child is a normal `java -cp … GatewayMainKt`.
+     * Order of preference:
+     * 1. a `java` next to this runtime (developer runs, jlink images with a launcher)
+     * 2. `java` on `PATH` (system JDK; the normal case for an AUR install, where the
+     *    package depends on `jre-openjdk` and the app image ships its own jars)
+     * 3. the application launcher re-invoked with `--gateway`
+     *
+     * A separate process is required for the gateway to outlive the GUI; an
+     * in-process fallback is used only when no JVM can be launched at all.
      */
     private fun buildCommand(host: String, port: Int, dataDir: Path?): List<String> {
         val command = buildList {
@@ -228,20 +236,57 @@ public class GatewaySupervisor(
             }
             addAll(extraArgs)
         }
+        val gatewayClasspath = gatewayClasspath()
 
-        val javaHome = System.getProperty("java.home")?.let(::File)
+        // 1) java shipped with the current runtime.
         val binName = if (isWindows()) "java.exe" else "java"
-        javaHome?.resolve("bin")?.resolve(binName)?.takeIf { it.canExecute() }?.let { javaBin ->
-            return listOf(javaBin.absolutePath, "-cp", classpath, mainClass) + command
+        System.getProperty("java.home")?.let(::File)
+            ?.resolve("bin")?.resolve(binName)
+            ?.takeIf { it.canExecute() }
+            ?.let { javaBin ->
+                return listOf(javaBin.absolutePath, "-cp", gatewayClasspath, mainClass) + command
+            }
+
+        // 2) java on PATH.
+        resolveOnPath("java")?.let { javaBin ->
+            return listOf(javaBin, "-cp", gatewayClasspath, mainClass) + command
         }
 
-        // Packaged: re-run our own launcher in gateway mode.
-        val launcher = packagedLauncherPath()
-        if (launcher != null) {
+        // 3) Re-run the launcher in gateway mode.
+        packagedLauncherPath()?.let { launcher ->
             return listOf(launcher, "--gateway") + command
         }
-        // Last resort: PATH lookup.
-        return listOf("java", "-cp", classpath, mainClass) + command
+
+        return listOf("java", "-cp", gatewayClasspath, mainClass) + command
+    }
+
+    /**
+     * Classpath for the gateway child process.
+     *
+     * When running from a jpackage image the app's classpath contains the whole
+     * UI stack; the gateway only needs the application jars, but reusing the full
+     * classpath keeps a single source of truth and avoids missing transitive
+     * dependencies. A system JVM can load those jars directly.
+     */
+    private fun gatewayClasspath(): String = classpath
+
+    /** Looks up an executable on `PATH`, honouring `PATHEXT` on Windows. */
+    private fun resolveOnPath(name: String): String? {
+        val path = System.getenv("PATH") ?: return null
+        val candidates = if (isWindows()) {
+            val exts = (System.getenv("PATHEXT") ?: ".EXE;.CMD;.BAT")
+                .split(';').filter { it.isNotBlank() }
+            listOf(name) + exts.map { name + it.lowercase() } + exts.map { name + it }
+        } else {
+            listOf(name)
+        }
+        return path.split(File.pathSeparator)
+            .asSequence()
+            .filter { it.isNotBlank() }
+            .map { File(it, "") }
+            .flatMap { dir -> candidates.asSequence().map { c -> File(dir, c) } }
+            .firstOrNull { it.isFile && it.canExecute() }
+            ?.absolutePath
     }
 
     /**

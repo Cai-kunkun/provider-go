@@ -47,11 +47,23 @@ import kotlinx.coroutines.runBlocking
  * headless gateway entry point.
  */
 public fun main(argv: Array<String>) {
+    // The packaged launcher re-invokes this executable with --gateway to host the
+    // gateway as a separate process; handle that before the CLI dispatch.
     if (argv.firstOrNull() == "--gateway") {
         dev.providergo.gateway.main(argv.drop(1).toTypedArray())
         return
     }
+    kotlin.system.exitProcess(dev.providergo.desktop.cli.Cli.run(argv))
+}
 
+/**
+ * Starts the desktop application in the current JVM.
+ *
+ * Called by [dev.providergo.desktop.cli.Cli] for the default `provider-go`
+ * invocation, so `provider-go` on a terminal starts the GUI and, through the
+ * supervisor, the gateway.
+ */
+internal fun runDesktop() {
     val paths = AppPaths.resolve().ensureDirectories()
     val appState = AppState.open(paths)
     val supervisor = GatewaySupervisor(instanceFile = appState.instanceFile)
@@ -60,10 +72,16 @@ public fun main(argv: Array<String>) {
     val mirror = kotlinx.coroutines.CoroutineScope(Dispatchers.Default + kotlinx.coroutines.SupervisorJob())
     mirror.launch { supervisor.state.collect { appState.publishGatewayState(it) } }
 
-    // Graceful shutdown when the JVM is terminated externally.
+    // Deliberately NO shutdown hook that stops the gateway.
+    //
+    // The gateway must outlive the GUI. A shutdown hook runs on every JVM exit —
+    // window close, SIGTERM, a terminal going away — and calling stop() there was
+    // exactly what killed the gateway when the window closed. The gateway is only
+    // stopped by the explicit Quit action, or by running the `provider-go stop`
+    // helper from a terminal.
     Runtime.getRuntime().addShutdownHook(
         Thread {
-            runBlocking { supervisor.stop(force = false) }
+            // Close only the GUI's own database handle; leave the gateway running.
             runCatching { appState.close() }
         },
     )
@@ -164,7 +182,9 @@ public fun main(argv: Array<String>) {
         }
     }
 
-    runBlocking { supervisor.stop(force = false) }
+    // The composition has ended. The gateway is deliberately left running: it is a
+    // separate process (or was started deliberately) and must survive the window.
+    // Only the explicit Quit action above stops it.
     appState.close()
 }
 
