@@ -541,6 +541,58 @@ class AnthropicRouteTest {
         )
     }
 
+    @Test
+    fun `a trae channel streams through the anthropic door too`() = withClient { client ->
+        // Two translations compose here: SOLO -> OpenAI (the engine's vendor
+        // transform) and OpenAI -> Anthropic (this route). The route must apply
+        // the engine's transform first, or the raw SOLO events are read as
+        // chunks and the client gets an empty answer.
+        val upstream = MockUpstream()
+        upstream.script(
+            MockUpstream.Scripted.Sse(
+                listOf(
+                    "event: output\ndata: {\"response\":\"Hi\"}\n\n",
+                    "event: done\ndata: {\"finish_reason\":\"stop\"}\n\n",
+                ),
+            ),
+        )
+        val channel = dev.providergo.core.freemodel.FreeChannels.TRAE.copy(
+            baseUrl = "http://127.0.0.1:${upstream.port}",
+        )
+        val base = startGateway(
+            upstream = upstream,
+            freeChannels = listOf(channel),
+            secrets = mapOf(
+                credentialAccount(channel) to encodeFreeCredential(
+                    FreeCredential(accessToken = "t", extra = mapOf("uid" to "u")),
+                ),
+            ),
+        )
+
+        val text = StringBuilder()
+        client.preparePost("$base/anthropic/v1/messages") {
+            contentType(ContentType.Application.Json)
+            setBody(
+                """{"model":"TRAE/glm-5.2","max_tokens":16,"stream":true,
+                    "messages":[{"role":"user","content":"hi"}]}""",
+            )
+        }.execute { response ->
+            assertEquals(HttpStatusCode.OK, response.status)
+            val body = response.bodyAsChannel()
+            val buffer = ByteArray(256)
+            while (true) {
+                val read = body.readAvailable(buffer, 0, buffer.size)
+                if (read == -1) break
+                if (read > 0) text.append(String(buffer, 0, read))
+            }
+        }
+
+        val out = text.toString()
+        assertTrue(out.contains("event: message_start"), out)
+        assertTrue(out.contains("\"text\":\"Hi\""), out)
+        assertTrue(out.contains("event: message_stop"), out)
+    }
+
     // ---- helpers ----
 
     /** Starts the gateway with one ordinary OpenAI provider at the mock. */

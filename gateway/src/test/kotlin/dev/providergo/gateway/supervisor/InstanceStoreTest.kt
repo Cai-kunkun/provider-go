@@ -22,7 +22,7 @@ class InstanceStoreTest {
                 port = 8787,
                 token = InstanceStore.newToken(),
                 pid = 1234,
-                version = "0.3.4",
+                version = "0.3.5",
             )
             store.write(info)
 

@@ -98,11 +98,29 @@ public class AnthropicRoutes(
                             status = HttpStatusCode.OK,
                         ) {
                             val translator = AnthropicClientAdapter.StreamTranslator(displayModel)
+                            // A vendor-format upstream (TRAE) attaches its own
+                            // line transform: its raw stream is SOLO events, not
+                            // OpenAI chunks, so feeding it straight to the
+                            // Anthropic translator would yield no content.
+                            val vendor = response.transform
                             forEachSseLine(response.channel) { line ->
-                                val events = translator.onLine(line)
-                                if (events.isNotEmpty()) {
-                                    write(events.toByteArray(Charsets.UTF_8))
-                                    flush()
+                                val chunks = vendor?.onLine(line) ?: line
+                                if (chunks.isEmpty()) return@forEachSseLine
+                                chunks.lineSequence().forEach { chunkLine ->
+                                    val events = translator.onLine(chunkLine)
+                                    if (events.isNotEmpty()) {
+                                        write(events.toByteArray(Charsets.UTF_8))
+                                        flush()
+                                    }
+                                }
+                            }
+                            vendor?.finish()?.takeIf { it.isNotEmpty() }?.let { tail ->
+                                tail.lineSequence().forEach { chunkLine ->
+                                    val events = translator.onLine(chunkLine)
+                                    if (events.isNotEmpty()) {
+                                        write(events.toByteArray(Charsets.UTF_8))
+                                        flush()
+                                    }
                                 }
                             }
                             val tail = translator.finish()
