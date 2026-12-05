@@ -6,8 +6,22 @@ import org.junit.jupiter.api.Test
 
 class DatabaseFactoryTest {
     @Test
-    fun `schema version is two`() {
-        assertEquals(2L, dev.providergo.database.generated.ProviderGoDatabase.Schema.version)
+    fun `schema version is three`() {
+        assertEquals(3L, dev.providergo.database.generated.ProviderGoDatabase.Schema.version)
+    }
+
+    @Test
+    fun `free channel flags default to enabled and round trip`() = DatabaseFactory.inMemory().use { store ->
+        // No row means the channel is enabled.
+        assertTrue(store.freeChannels.flags().isEmpty())
+
+        store.freeChannels.setEnabled("kilo", false)
+        assertEquals(false, store.freeChannels.flags()["kilo"])
+        store.freeChannels.setEnabled("kilo", true)
+        assertEquals(true, store.freeChannels.flags()["kilo"])
+
+        store.freeChannels.clear("kilo")
+        assertTrue(store.freeChannels.flags().isEmpty())
     }
 
     @Test

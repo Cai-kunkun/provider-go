@@ -47,10 +47,18 @@ public sealed interface ExecuteResult {
     /** A response was relayed to the client. */
     public data object Delivered : ExecuteResult
 
-    /** Every attempt failed before any response was relayed. */
+    /**
+     * Every attempt failed before any response was relayed.
+     *
+     * @param rawBody the last upstream error body, verbatim, when the failure
+     *   came from an upstream HTTP error. Forwarding it unchanged keeps the
+     *   upstream's own error shape (e.g. OpenAI-style `{"error":{...}}`) intact
+     *   for the client instead of wrapping it in a gateway envelope.
+     */
     public data class Exhausted(
         val status: Int,
         val message: String,
+        val rawBody: String? = null,
     ) : ExecuteResult
 }
 
@@ -65,7 +73,7 @@ public sealed interface ExecuteResult {
  */
 public class ProxyEngine(
     private val client: HttpClient,
-    private val credentials: (providerId: String, keyId: String) -> String?,
+    private val credentials: (String) -> String?,
     private val json: Json = Json { ignoreUnknownKeys = true },
 ) {
     private val log = LoggerFactory.getLogger(ProxyEngine::class.java)
@@ -85,18 +93,25 @@ public class ProxyEngine(
         var lastFailure: ExecuteResult.Exhausted? = null
 
         for ((index, attempt) in attempts.withIndex()) {
-            val secret = credentials(attempt.provider.id, attempt.key.id)
-            if (secret.isNullOrEmpty()) {
+            val secret = when (val auth = attempt.auth) {
+                is AttemptAuth.None -> ""
+                is AttemptAuth.Static -> auth.token
+                is AttemptAuth.Stored -> credentials(auth.account)
+            }
+            // Only a stored credential can be absent; a keyless or public-token
+            // channel is valid with an empty secret and must still be attempted.
+            if (attempt.auth is AttemptAuth.Stored && secret.isNullOrEmpty()) {
                 lastFailure = ExecuteResult.Exhausted(
                     502,
-                    "No stored API key for provider ${attempt.provider.id}",
+                    "No stored credential for ${attempt.credentialLabel}",
                 )
                 continue
             }
+            val authSecret = secret.orEmpty()
 
             var relayStarted = false
             val outcome = try {
-                runAttempt(body, attempt, secret, isStream) { response ->
+                runAttempt(body, attempt, authSecret, isStream) { response ->
                     relayStarted = true
                     relay(response)
                 }
@@ -128,9 +143,8 @@ public class ProxyEngine(
                 is AttemptOutcome.Retryable -> {
                     lastFailure = outcome.result
                     log.info(
-                        "provider={} key={} failed ({}); attempt {}/{}",
-                        attempt.provider.id,
-                        attempt.key.id,
+                        "attempt={} failed ({}); attempt {}/{}",
+                        attempt.credentialLabel,
                         outcome.result.message,
                         index + 1,
                         attempts.size,
@@ -161,7 +175,7 @@ public class ProxyEngine(
         )
         val bodyText = json.encodeToString(JsonObject.serializer(), bodyWithModel)
 
-        val statement = client.preparePost(attempt.provider.chatCompletionsUrl) {
+        val statement = client.preparePost(attempt.endpoint.chatCompletionsUrl) {
             applyUpstreamHeaders(attempt, secret)
             contentType(ContentType.Application.Json)
             setBody(bodyText)
@@ -185,7 +199,7 @@ public class ProxyEngine(
                     )
                     outcome = when (decision) {
                         RetryDecision.RETRY -> AttemptOutcome.Retryable(
-                            ExecuteResult.Exhausted(status.value, summarize(text)),
+                            ExecuteResult.Exhausted(status.value, summarize(text), rawBody = text),
                         )
                         RetryDecision.STOP, RetryDecision.ABORT -> AttemptOutcome.Fatal(status.value, text)
                     }
@@ -221,7 +235,7 @@ public class ProxyEngine(
                 throw error.cause ?: error
             }
             val kind = classifyException(error)
-            log.warn("Upstream attempt errored: provider={} kind={}", attempt.provider.id, kind, error)
+            log.warn("Upstream attempt errored: attempt={} kind={}", attempt.credentialLabel, kind, error)
             outcome = when (RetryPolicy.decide(kind, responseStarted = false)) {
                 RetryDecision.RETRY -> AttemptOutcome.Retryable(
                     ExecuteResult.Exhausted(502, "Upstream ${kind.name.lowercase()}"),
@@ -233,19 +247,19 @@ public class ProxyEngine(
     }
 
     private fun HttpRequestBuilder.applyUpstreamHeaders(attempt: Attempt, secret: String) {
-        attempt.provider.headers.forEach { (name, value) ->
+        val endpoint = attempt.endpoint
+        endpoint.headers.forEach { (name, value) ->
             if (!name.equals(HttpHeaders.ContentLength, ignoreCase = true) &&
                 !name.equals(HttpHeaders.Host, ignoreCase = true)
             ) {
                 header(name, value)
             }
         }
-        val authValue = if (attempt.provider.authPrefix.isBlank()) {
-            secret
-        } else {
-            "${attempt.provider.authPrefix} $secret"
-        }
-        header(attempt.provider.authHeader, authValue)
+        // A keyless attempt sends no auth header at all: Kilo's gateway rejects
+        // any Authorization header, including an empty one.
+        if (attempt.auth is AttemptAuth.None) return
+        val authValue = if (endpoint.authPrefix.isBlank()) secret else "${endpoint.authPrefix} $secret"
+        header(endpoint.authHeader, authValue)
     }
 
     private fun classifyException(error: Exception): FailureKind = when (error) {

@@ -3,6 +3,7 @@ package dev.providergo.gateway
 import dev.providergo.core.credentials.InMemoryCredentialStore
 import dev.providergo.core.domain.Provider
 import dev.providergo.core.domain.ProviderKey
+import dev.providergo.core.freemodel.FreeAuth
 import dev.providergo.core.settings.AppSettings
 import dev.providergo.gateway.proxy.StaticSnapshotProvider
 import io.ktor.client.HttpClient
@@ -66,19 +67,22 @@ class GatewayProxyTest {
         settings: AppSettings = AppSettings(),
         secrets: Map<String, String>,
         token: String = "test-token",
+        freeChannels: List<dev.providergo.core.freemodel.FreeChannel> = emptyList(),
     ): String {
         mocks += upstream
         val store = InMemoryCredentialStore()
         secrets.forEach { (account, value) -> store.put(CREDENTIAL_SERVICE, account, value) }
 
+        val snapshot = dev.providergo.gateway.proxy.RoutingSnapshot(
+            providers = providers,
+            keysByProvider = keys,
+            mappings = mappings,
+            orderedProviderIds = order,
+            settings = settings,
+            freeChannels = freeChannels,
+        )
         val deps = GatewayDependencies(
-            snapshotProvider = StaticSnapshotProvider.of(
-                providers = providers,
-                keys = keys,
-                mappings = mappings,
-                order = order,
-                settings = settings,
-            ),
+            snapshotProvider = dev.providergo.gateway.proxy.StaticSnapshotProvider(snapshot),
             credentials = store,
             credentialService = CREDENTIAL_SERVICE,
             instance = InstanceInfo("127.0.0.1", 0, token, 1, "test"),
@@ -168,10 +172,12 @@ class GatewayProxyTest {
         }
 
         assertEquals(1, upstream.streamingCalls.get())
-        // The upstream spaces chunks by 150ms; a buffering proxy would deliver all
-        // of them at roughly the same instant at the end.
+        // The upstream spaces chunks by 150ms, so three chunks span ~300ms. A
+        // buffering proxy would deliver them at the same instant (<50ms spread).
+        // The threshold sits at 100ms rather than 150ms so a busy machine that
+        // coalesces one read still distinguishes the two behaviours.
         val spread = arrivals.last() - arrivals.first()
-        assertTrue(spread >= 150, "SSE was buffered: chunk arrival spread was ${spread}ms")
+        assertTrue(spread >= 100, "SSE was buffered: chunk arrival spread was ${spread}ms")
     }
 
     @Test
@@ -386,5 +392,138 @@ class GatewayProxyTest {
         assertEquals(HttpStatusCode.OK, ok.status)
         val info = ok.bodyAsText()
         assertTrue(info.contains("settings"), info)
+    }
+
+    // ---- Free channels ----
+
+    private fun freeChannel(
+        id: String,
+        name: String,
+        baseUrl: String,
+        auth: dev.providergo.core.freemodel.FreeAuth,
+        staticToken: String? = null,
+    ) = dev.providergo.core.freemodel.FreeChannel(
+        id = id,
+        name = name,
+        baseUrl = baseUrl,
+        auth = auth,
+        staticToken = staticToken,
+        headers = mapOf("x-title" to "provider-go"),
+    )
+
+    @Test
+    fun `a pin to a free channel routes to it and strips the prefix`() = withClient { client ->
+        val upstream = MockUpstream()
+        val base = startGateway(
+            upstream = upstream,
+            providers = emptyList(),
+            keys = emptyMap(),
+            secrets = emptyMap(),
+            freeChannels = listOf(
+                freeChannel("kilo", "Kilo", "http://127.0.0.1:${upstream.port}/v1", FreeAuth.NONE),
+            ),
+        )
+
+        val response = client.chat(base, """{"model":"Kilo/some-model","messages":[]}""")
+        assertEquals(HttpStatusCode.OK, response.status)
+
+        val recorded = upstream.requests.single()
+        assertEquals("/v1/chat/completions", recorded.path)
+        assertTrue(recorded.body.contains("\"model\":\"some-model\""), recorded.body)
+        // The defining property of a keyless channel: no auth header at all.
+        assertEquals(null, recorded.authorization)
+        assertEquals("provider-go", recorded.headers["x-title"])
+    }
+
+    @Test
+    fun `a static-token free channel sends its public bearer`() = withClient { client ->
+        val upstream = MockUpstream()
+        val base = startGateway(
+            upstream = upstream,
+            providers = emptyList(),
+            keys = emptyMap(),
+            secrets = emptyMap(),
+            freeChannels = listOf(
+                freeChannel("opencode", "OpenCode", "http://127.0.0.1:${upstream.port}/v1", FreeAuth.STATIC_TOKEN, "public"),
+            ),
+        )
+        client.chat(base, """{"model":"OpenCode/deepseek-v4-free","messages":[]}""")
+        assertEquals("Bearer public", upstream.requests.single().authorization)
+    }
+
+    @Test
+    fun `an unpinned model never falls through to a free channel`() = withClient { client ->
+        val upstream = MockUpstream()
+        val base = startGateway(
+            upstream = upstream,
+            providers = emptyList(),
+            keys = emptyMap(),
+            secrets = emptyMap(),
+            freeChannels = listOf(
+                freeChannel("kilo", "Kilo", "http://127.0.0.1:${upstream.port}/v1", FreeAuth.NONE),
+            ),
+        )
+        // A free channel is only reachable by an explicit pin, so an ordinary
+        // model id must not silently route a user's prompt into a public pool.
+        val status = client.chat(base, """{"model":"gpt-4o","messages":[]}""").status
+        assertEquals(HttpStatusCode.ServiceUnavailable, status)
+        assertEquals(0, upstream.count())
+    }
+
+    @Test
+    fun `a device-code channel without a credential is not routable`() = withClient { client ->
+        val upstream = MockUpstream()
+        val base = startGateway(
+            upstream = upstream,
+            providers = emptyList(),
+            keys = emptyMap(),
+            secrets = emptyMap(),
+            freeChannels = listOf(
+                freeChannel("cline", "Cline", "http://127.0.0.1:${upstream.port}/api/v1", FreeAuth.DEVICE_CODE),
+            ),
+        )
+        val status = client.chat(base, """{"model":"Cline/cline-free/x","messages":[]}""").status
+        // The planner still produces an attempt; the engine reports the missing
+        // credential rather than sending an unauthenticated request.
+        assertEquals(HttpStatusCode.BadGateway, status)
+        assertEquals(0, upstream.count())
+    }
+
+    @Test
+    fun `free channel models are listed under their channel prefix`() = withClient { client ->
+        val upstream = MockUpstream().apply { modelIds = listOf("free-a", "free-b") }
+        val base = startGateway(
+            upstream = upstream,
+            providers = emptyList(),
+            keys = emptyMap(),
+            secrets = emptyMap(),
+            freeChannels = listOf(
+                freeChannel("kilo", "Kilo", "http://127.0.0.1:${upstream.port}/v1", FreeAuth.NONE),
+            ),
+        )
+        val body = client.get("$base/v1/models").bodyAsText()
+        assertTrue(body.contains("\"Kilo/free-a\""), body)
+        assertTrue(body.contains("\"Kilo/free-b\""), body)
+        assertTrue(body.contains("\"provider_go_free\":true"), body)
+        // The listing request itself must be keyless too.
+        assertEquals(null, upstream.requests.single().authorization)
+    }
+
+    @Test
+    fun `a provider name wins a collision with a free channel name`() = withClient { client ->
+        val upstream = MockUpstream()
+        val base = startGateway(
+            upstream = upstream,
+            providers = listOf(provider("p1", "http://127.0.0.1:${upstream.port}/v1").copy(name = "Shared")),
+            keys = mapOf("p1" to listOf(key("k1", "p1"))),
+            secrets = mapOf(secretKey("p1", "k1") to "sk-real"),
+            freeChannels = listOf(
+                freeChannel("shared", "Shared", "http://127.0.0.1:${upstream.port}/v1", FreeAuth.NONE),
+            ),
+        )
+        // The pinned name is routed to the configured provider, not the channel,
+        // so a user's own credential is used.
+        client.chat(base, """{"model":"Shared/m","messages":[]}""")
+        assertEquals("Bearer sk-real", upstream.requests.single().authorization)
     }
 }

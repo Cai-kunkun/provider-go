@@ -6,6 +6,12 @@ import dev.providergo.core.domain.ModelMapping
 import dev.providergo.core.domain.Provider
 import dev.providergo.core.domain.ProviderKey
 import dev.providergo.core.domain.RouteEntry
+import dev.providergo.core.freemodel.FreeAuth
+import dev.providergo.core.freemodel.FreeChannel
+import dev.providergo.core.freemodel.FreeChannels
+import dev.providergo.core.freemodel.FreeCredential
+import dev.providergo.core.freemodel.encodeFreeCredential
+import dev.providergo.core.freemodel.parseFreeCredential
 import dev.providergo.core.platform.AppPaths
 import dev.providergo.core.settings.AppSettings
 import dev.providergo.database.DatabaseFactory
@@ -49,6 +55,29 @@ public class AppState(
     private val _gateway = MutableStateFlow<GatewayState>(GatewayState.Stopped)
     public val gateway: StateFlow<GatewayState> = _gateway.asStateFlow()
 
+    private val _freeChannels = MutableStateFlow<List<FreeChannelUi>>(emptyList())
+    public val freeChannels: StateFlow<List<FreeChannelUi>> = _freeChannels.asStateFlow()
+
+    /**
+     * A free channel plus its live enable/sign-in state.
+     *
+     * @param accountLabel display name of the signed-in account, when known.
+     */
+    public data class FreeChannelUi(
+        val channel: FreeChannel,
+        val enabled: Boolean,
+        val signedIn: Boolean,
+        val accountLabel: String? = null,
+    ) {
+        /** Whether the gateway will currently route to this channel. */
+        val active: Boolean
+            get() = enabled && (channel.auth != FreeAuth.DEVICE_CODE || signedIn)
+
+        /** Whether the user has to do something before this channel works. */
+        val needsLogin: Boolean
+            get() = channel.auth == FreeAuth.DEVICE_CODE && !signedIn
+    }
+
     private val _message = MutableStateFlow<UiMessage?>(null)
     public val message: StateFlow<UiMessage?> = _message.asStateFlow()
 
@@ -69,6 +98,24 @@ public class AppState(
         _routes.value = store.routing.routes()
         _mappings.value = store.routing.mappings()
         _settings.value = store.settings.load()
+        _freeChannels.value = loadFreeChannels()
+    }
+
+    /** Builds the free-channel list from compiled channels, stored flags and credentials. */
+    private fun loadFreeChannels(): List<FreeChannelUi> {
+        val flags = store.freeChannels.flags()
+        return FreeChannels.ALL.map { channel ->
+            val stored = runCatching {
+                credentials.get(CREDENTIAL_SERVICE, FreeChannel.credentialAccount(channel.id))
+            }.getOrNull()?.takeIf { it.isNotBlank() }
+            val credential = stored?.let { parseFreeCredential(it) }
+            FreeChannelUi(
+                channel = channel,
+                enabled = flags[channel.id] ?: true,
+                signedIn = stored != null,
+                accountLabel = credential?.accountLabel,
+            )
+        }
     }
 
     public fun publishGatewayState(state: GatewayState) {
@@ -194,6 +241,37 @@ public class AppState(
 
     public suspend fun deleteMapping(sourceModel: String) = io {
         store.routing.deleteMapping(sourceModel)
+        refresh()
+    }
+
+    // ---- Free channels ----
+
+    /** Enables or disables a free channel; the gateway re-reads this per request. */
+    public suspend fun setFreeChannelEnabled(channelId: String, enabled: Boolean) = io {
+        store.freeChannels.setEnabled(channelId, enabled)
+        refresh()
+    }
+
+    /**
+     * Stores a login credential for a free channel.
+     *
+     * The credential goes to the OS credential store under the channel's
+     * `free:` account; nothing secret is written to SQLite.
+     */
+    public suspend fun saveFreeCredential(channel: FreeChannel, credential: FreeCredential) = io {
+        credentials.put(
+            CREDENTIAL_SERVICE,
+            FreeChannel.credentialAccount(channel.id),
+            encodeFreeCredential(credential),
+        )
+        refresh()
+    }
+
+    /** Removes a channel's credential, signing it out. */
+    public suspend fun signOutFreeChannel(channel: FreeChannel) = io {
+        runCatching {
+            credentials.delete(CREDENTIAL_SERVICE, FreeChannel.credentialAccount(channel.id))
+        }
         refresh()
     }
 

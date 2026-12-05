@@ -81,7 +81,17 @@ public fun main(args: Array<String>) {
     val server = embeddedServer(Netty, port = parsed.port, host = parsed.host) {
         installGateway(
             GatewayDependencies(
-                snapshotProvider = StoreSnapshotProvider(store),
+                snapshotProvider = StoreSnapshotProvider(
+                    store = store,
+                    signedIn = { channel ->
+                        runCatching {
+                            credentials.get(
+                                CREDENTIAL_SERVICE,
+                                dev.providergo.core.freemodel.FreeChannel.credentialAccount(channel.id),
+                            )
+                        }.getOrNull()?.isNotBlank() == true
+                    },
+                ),
                 credentials = credentials,
                 credentialService = CREDENTIAL_SERVICE,
                 instance = instance,

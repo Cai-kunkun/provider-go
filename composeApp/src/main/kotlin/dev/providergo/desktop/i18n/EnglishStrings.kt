@@ -189,5 +189,41 @@ internal object EnglishStrings : Strings {
 
     override val keysNeverInSqlite = "API keys are never stored in SQLite."
 
+    override val navFreeModels = "Free models"
+
+    override val freeModelsTitle = "Free models"
+    override val freeModelsSubtitle =
+        "Keyless pools and account channels. Keyless ones work immediately; account channels need a sign-in."
+    override val freeModelsNoneTitle = "No free channels"
+    override val freeModelsNoneBody = "This build has no free channels compiled in."
+    override val freeBadgeKeyless = "No key"
+    override val freeBadgeReady = "Ready"
+    override val freeBadgeNeedsLogin = "Needs sign-in"
+    override val freeBadgeSignedIn = "Signed in"
+    override val freeBadgeDisabled = "Off"
+    override val freeAccountLine = "Account: {account}"
+    override val freeOpenWebsite = "Open website"
+    override val freeSignIn = "Sign in"
+    override val freeSignOut = "Sign out"
+    override val freeSignOutTitle = "Sign out of {name}?"
+    override val freeSignOutBody = "The stored credential is deleted. You can sign in again at any time."
+    override val freeSignedIn = "Signed in"
+    override val freeSignedOut = "Signed out"
+    override val freePasteToken = "Paste a token"
+    override val freeOverrideToken = "Override token"
+    override val freeTokenTitle = "Token for {name}"
+    override val freeTokenBody =
+        "Use this if you already have a token. It is stored in the OS credential store, never in the database."
+    override val freeTokenField = "Access token"
+    override val freeTokenHint = "Paste the token value only, without a 'Bearer ' prefix."
+    override val freeLoginTitle = "Sign in to {name}"
+    override val freeLoginStarting = "Starting sign-in\u2026"
+    override val freeLoginWaiting = "Waiting for you to finish in the browser\u2026"
+    override val freeLoginReady = "Could not start the sign-in flow."
+    override val freeLoginDone = "Signed in. This channel is now available."
+    override val freeLoginStep1 = "Open the page below and approve access:"
+    override val freeLoginCode = "If asked, enter this code: {code}"
+    override val freeLoginReopen = "Open the page again"
+
     override val validationRequired = "This field is required"
 }

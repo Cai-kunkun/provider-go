@@ -2,6 +2,7 @@ package dev.providergo.gateway
 
 import dev.providergo.core.AppInfo
 import dev.providergo.core.credentials.CredentialStore
+import dev.providergo.core.freemodel.parseFreeCredential
 import dev.providergo.core.settings.AppSettings
 import dev.providergo.database.ProviderGoStore
 import dev.providergo.gateway.proxy.ProxyEngine
@@ -76,9 +77,9 @@ public fun Application.installGateway(deps: GatewayDependencies) {
 
     val engine = ProxyEngine(
         client = httpClient,
-        credentials = { providerId, keyId ->
+        credentials = { account ->
             runCatching {
-                deps.credentials.get(deps.credentialService, credentialAccount(providerId, keyId))
+                deps.credentials.get(deps.credentialService, account)
             }.getOrNull()
         },
         json = json,
@@ -260,6 +261,24 @@ private suspend fun handleListModels(
         }
     }
 
+    // Free channels are listed under their own prefix. They are only reachable
+    // by an explicit pin, which this listing supplies.
+    for (channel in snapshot.freeChannels) {
+        val models = fetchFreeChannelModels(httpClient, deps, snapshot, channel, json, log)
+        for (model in models) {
+            val pinned = channel.name + RoutePlanner.PROVIDER_SEPARATOR + model.id
+            val fields = linkedMapOf<String, kotlinx.serialization.json.JsonElement>(
+                "id" to kotlinx.serialization.json.JsonPrimitive(pinned),
+                "object" to kotlinx.serialization.json.JsonPrimitive("model"),
+                "created" to kotlinx.serialization.json.JsonPrimitive(created),
+                "owned_by" to kotlinx.serialization.json.JsonPrimitive("free:${channel.id}"),
+                "provider_go_free" to kotlinx.serialization.json.JsonPrimitive(true),
+            )
+            model.extra.forEach { (k, v) -> fields[k] = v }
+            entries += kotlinx.serialization.json.JsonObject(fields)
+        }
+    }
+
     // Mappings are gateway-level aliases that work across providers.
     snapshot.mappings.filter { it.enabled }.forEach { mapping ->
         entries += kotlinx.serialization.json.JsonObject(
@@ -286,6 +305,64 @@ private data class ModelEntry(
     val id: String,
     val extra: Map<String, kotlinx.serialization.json.JsonElement>,
 )
+
+/**
+ * Lists one free channel's models.
+ *
+ * The credential is resolved the same way a chat request would resolve it, so a
+ * channel that needs a login simply lists nothing until the user signs in.
+ * Failures are logged and return an empty list; a single unreachable channel
+ * never hides the rest of the listing.
+ */
+private suspend fun fetchFreeChannelModels(
+    httpClient: HttpClient,
+    deps: GatewayDependencies,
+    snapshot: dev.providergo.gateway.proxy.RoutingSnapshot,
+    channel: dev.providergo.core.freemodel.FreeChannel,
+    json: Json,
+    log: org.slf4j.Logger,
+): List<ModelEntry> {
+    val authHeaderValue: String? = when (channel.auth) {
+        dev.providergo.core.freemodel.FreeAuth.NONE -> null
+        dev.providergo.core.freemodel.FreeAuth.STATIC_TOKEN ->
+            channel.authPrefix + " " + channel.staticToken.orEmpty()
+        dev.providergo.core.freemodel.FreeAuth.DEVICE_CODE -> {
+            val stored = runCatching {
+                deps.credentials.get(
+                    deps.credentialService,
+                    dev.providergo.core.freemodel.FreeChannel.credentialAccount(channel.id),
+                )
+            }.getOrNull() ?: return emptyList()
+            val token = parseFreeCredential(stored)?.accessToken ?: return emptyList()
+            channel.authPrefix + " " + token
+        }
+    }
+
+    val body = runCatching {
+        val response = httpClient.get(channel.modelsUrl) {
+            if (authHeaderValue != null) header("Authorization", authHeaderValue)
+            channel.headers.forEach { (name, value) -> header(name, value) }
+            timeout { requestTimeoutMillis = 15_000 }
+        }
+        if (response.status.value in 200..299) response.bodyAsText() else null
+    }.getOrNull() ?: run {
+        log.info("Free channel listing failed for channel={}", channel.id)
+        return emptyList()
+    }
+
+    return runCatching {
+        val root = json.parseToJsonElement(body).jsonObject
+        val data = root["data"]?.jsonArray ?: return@runCatching emptyList()
+        data.mapNotNull { element ->
+            val obj = element.jsonObject
+            val id = obj["id"]?.jsonPrimitive?.content ?: return@mapNotNull null
+            ModelEntry(id = id, extra = obj - "id")
+        }
+    }.getOrElse {
+        log.info("Could not parse the model list from free channel={}", channel.id)
+        emptyList()
+    }
+}
 
 /**
  * Fetches `GET {base}/models` for one provider.

@@ -21,6 +21,7 @@ internal class MockUpstream : AutoCloseable {
         val path: String,
         val authorization: String?,
         val body: String,
+        val headers: Map<String, String> = emptyMap(),
     )
 
     sealed interface Scripted {
@@ -87,7 +88,7 @@ internal class MockUpstream : AutoCloseable {
             ""
         }
 
-        requests += Recorded(path, headers["authorization"], body)
+        requests += Recorded(path, headers["authorization"], body, headers)
 
         if (method == "GET" && path.endsWith("/models")) {
             if (modelsStatus != 200) {

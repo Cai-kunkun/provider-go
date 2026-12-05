@@ -1,0 +1,11 @@
+-- Migration 2: version 3 -> version 4.
+--
+-- Adds `free_channel_setting`, which stores only the per-channel enable flag.
+-- Channel definitions are compiled into the application and login credentials
+-- live in the OS credential store, so no secret is represented here.
+
+CREATE TABLE IF NOT EXISTS free_channel_setting (
+    channel_id TEXT NOT NULL PRIMARY KEY,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    updated_at INTEGER NOT NULL
+);

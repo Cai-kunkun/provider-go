@@ -16,6 +16,7 @@ public class ProviderGoStore internal constructor(
     public val keys: ProviderKeyRepository = ProviderKeyRepository(this)
     public val routing: RoutingRepository = RoutingRepository(this)
     public val settings: SettingsRepository = SettingsRepository(this)
+    public val freeChannels: FreeChannelRepository = FreeChannelRepository(this)
 
     /** Runs [block] atomically. */
     public fun <T> transaction(block: () -> T): T =
@@ -27,4 +28,5 @@ public class ProviderGoStore internal constructor(
 
     internal val providerQueries get() = database.providerQueries
     internal val appSettingsQueries get() = database.appSettingsQueries
+    internal val freeChannelQueries get() = database.freeChannelQueries
 }

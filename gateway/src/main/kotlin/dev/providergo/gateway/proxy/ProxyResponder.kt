@@ -76,10 +76,22 @@ public class ProxyResponder(
         }
 
         if (!wrote && result is ExecuteResult.Exhausted) {
-            writeError(call, result.status, result.message)
+            // Prefer the upstream's own error body so a client sees the vendor's
+            // message (quota, model id, auth) rather than a gateway wrapper.
+            if (result.rawBody != null) {
+                writeRaw(call, result.status, result.rawBody)
+            } else {
+                writeError(call, result.status, result.message)
+            }
             wrote = true
         }
         return wrote
+    }
+
+    /** Writes an upstream body unchanged. */
+    private suspend fun writeRaw(call: ApplicationCall, status: Int, body: String) {
+        if (call.response.isCommitted) return
+        call.respondText(body, ContentType.Application.Json, HttpStatusCode.fromValue(status))
     }
 
     /** Copies [source] to [sink] chunk by chunk, flushing after every write. */

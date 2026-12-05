@@ -1,0 +1,21 @@
+-- Free-model channel preferences.
+--
+-- Only the enable flag lives here. A channel's endpoints are compiled in
+-- (`FreeChannels`), and a login credential is stored in the OS credential store
+-- under the `free:` account prefix — never in this table.
+
+CREATE TABLE IF NOT EXISTS free_channel_setting (
+    channel_id TEXT NOT NULL PRIMARY KEY,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    updated_at INTEGER NOT NULL
+);
+
+selectFreeChannelSettings:
+SELECT * FROM free_channel_setting;
+
+upsertFreeChannelSetting:
+INSERT OR REPLACE INTO free_channel_setting(channel_id, enabled, updated_at)
+VALUES (?, ?, ?);
+
+deleteFreeChannelSetting:
+DELETE FROM free_channel_setting WHERE channel_id = ?;

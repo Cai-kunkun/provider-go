@@ -30,6 +30,40 @@ internal interface Strings {
     val navRouting: String
     val navGateway: String
     val navSettings: String
+    val navFreeModels: String
+
+    // Free models
+    val freeModelsTitle: String
+    val freeModelsSubtitle: String
+    val freeModelsNoneTitle: String
+    val freeModelsNoneBody: String
+    val freeBadgeKeyless: String
+    val freeBadgeReady: String
+    val freeBadgeNeedsLogin: String
+    val freeBadgeSignedIn: String
+    val freeBadgeDisabled: String
+    val freeAccountLine: String
+    val freeOpenWebsite: String
+    val freeSignIn: String
+    val freeSignOut: String
+    val freeSignOutTitle: String
+    val freeSignOutBody: String
+    val freeSignedIn: String
+    val freeSignedOut: String
+    val freePasteToken: String
+    val freeOverrideToken: String
+    val freeTokenTitle: String
+    val freeTokenBody: String
+    val freeTokenField: String
+    val freeTokenHint: String
+    val freeLoginTitle: String
+    val freeLoginStarting: String
+    val freeLoginWaiting: String
+    val freeLoginReady: String
+    val freeLoginDone: String
+    val freeLoginStep1: String
+    val freeLoginCode: String
+    val freeLoginReopen: String
 
     // Overview
     val overviewTitle: String

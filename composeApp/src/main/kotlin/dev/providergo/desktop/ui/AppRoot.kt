@@ -41,6 +41,7 @@ import dev.providergo.desktop.state.UiMessage
 import dev.providergo.desktop.i18n.format
 import dev.providergo.desktop.i18n.strings
 import dev.providergo.desktop.theme.Spacing
+import dev.providergo.desktop.ui.pages.FreeModelsPage
 import dev.providergo.desktop.ui.pages.GatewayPage
 import dev.providergo.desktop.ui.pages.OverviewPage
 import dev.providergo.desktop.ui.pages.ProvidersPage
@@ -54,7 +55,8 @@ import kotlinx.coroutines.launch
 internal enum class Destination(val icon: AppIcon) {
     Overview(AppIcon.Overview),
     Providers(AppIcon.Providers),
-    Routing(AppIcon.Gateway),
+    FreeModels(AppIcon.FreeModels),
+    Routing(AppIcon.Routing),
     Gateway(AppIcon.Gateway),
     Settings(AppIcon.Settings),
 }
@@ -134,6 +136,7 @@ internal fun AppRoot(
                                 when (destination) {
                                     Destination.Overview -> s.navOverview
                                     Destination.Providers -> s.navProviders
+                                    Destination.FreeModels -> s.navFreeModels
                                     Destination.Routing -> s.navRouting
                                     Destination.Gateway -> s.navGateway
                                     Destination.Settings -> s.navSettings
@@ -165,6 +168,7 @@ internal fun AppRoot(
                             when (selected) {
                                 Destination.Overview -> OverviewPage(state, gatewayState)
                                 Destination.Providers -> ProvidersPage(state, scope)
+                                Destination.FreeModels -> FreeModelsPage(state, scope)
                                 Destination.Routing -> RoutingPage(state, scope)
                                 Destination.Gateway -> GatewayPage(
                                     state = state,

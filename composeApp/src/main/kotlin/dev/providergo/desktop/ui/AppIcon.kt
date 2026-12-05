@@ -19,6 +19,8 @@ import androidx.compose.ui.unit.dp
 internal enum class AppIcon {
     Overview,
     Providers,
+    FreeModels,
+    Routing,
     Gateway,
     Settings,
 }
@@ -89,6 +91,72 @@ internal fun AppIconGlyph(
                     brush = brush,
                     radius = size.minDimension * 0.1f,
                     center = center,
+                )
+            }
+
+            AppIcon.Routing -> {
+                // Two nodes joined by a line: a simple routing graph.
+                val r = size.minDimension * 0.1f
+                val left = androidx.compose.ui.geometry.Offset(size.width * 0.24f, size.height * 0.5f)
+                val right = androidx.compose.ui.geometry.Offset(size.width * 0.76f, size.height * 0.5f)
+                drawLine(
+                    brush = brush,
+                    start = left,
+                    end = right,
+                    strokeWidth = stroke,
+                    cap = StrokeCap.Round,
+                )
+                drawCircle(brush = brush, radius = r, center = left)
+                drawCircle(brush = brush, radius = r, center = right)
+                drawCircle(
+                    brush = brush,
+                    radius = r * 0.8f,
+                    center = androidx.compose.ui.geometry.Offset(size.width * 0.5f, size.height * 0.32f),
+                    style = Stroke(width = stroke),
+                )
+            }
+
+            AppIcon.FreeModels -> {
+                // A gift-box outline: a free-tier affordance.
+                drawRoundRect(
+                    brush = brush,
+                    topLeft = androidx.compose.ui.geometry.Offset(size.width * 0.16f, size.height * 0.42f),
+                    size = androidx.compose.ui.geometry.Size(size.width * 0.68f, size.height * 0.46f),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.width * 0.08f),
+                    style = Stroke(width = stroke),
+                )
+                drawLine(
+                    brush = brush,
+                    start = androidx.compose.ui.geometry.Offset(size.width * 0.16f, size.height * 0.52f),
+                    end = androidx.compose.ui.geometry.Offset(size.width * 0.84f, size.height * 0.52f),
+                    strokeWidth = stroke,
+                    cap = StrokeCap.Round,
+                )
+                drawLine(
+                    brush = brush,
+                    start = androidx.compose.ui.geometry.Offset(size.width * 0.5f, size.height * 0.42f),
+                    end = androidx.compose.ui.geometry.Offset(size.width * 0.5f, size.height * 0.88f),
+                    strokeWidth = stroke,
+                    cap = StrokeCap.Round,
+                )
+                // The bow on top.
+                drawArc(
+                    brush = brush,
+                    startAngle = 200f,
+                    sweepAngle = 140f,
+                    useCenter = false,
+                    topLeft = androidx.compose.ui.geometry.Offset(size.width * 0.3f, size.height * 0.18f),
+                    size = androidx.compose.ui.geometry.Size(size.width * 0.2f, size.height * 0.24f),
+                    style = Stroke(width = stroke),
+                )
+                drawArc(
+                    brush = brush,
+                    startAngle = 200f,
+                    sweepAngle = 140f,
+                    useCenter = false,
+                    topLeft = androidx.compose.ui.geometry.Offset(size.width * 0.5f, size.height * 0.18f),
+                    size = androidx.compose.ui.geometry.Size(size.width * 0.2f, size.height * 0.24f),
+                    style = Stroke(width = stroke),
                 )
             }
 
