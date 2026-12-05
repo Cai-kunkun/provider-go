@@ -53,6 +53,30 @@ Legend: ✅ implemented and verified · 🟡 implemented, partially verified · 
 - Verified by screenshot on all three languages across Overview, Providers,
   Routing, Gateway and Settings pages.
 
+## Gateway keep-alive fix ✅
+Three independent causes were killing the gateway when the GUI exited:
+a shutdown hook calling `stop()`, an unconditional `stop()` after the composition
+ended, and the child inheriting a stdout pipe (EPIPE on GUI death). Fixed by
+removing both unconditional stops, redirecting the child's output to
+`<data-dir>/gateway.log`, prefixing the launch with `setsid`, and preferring an
+external JVM over the in-process fallback.
+
+Verified: SIGTERM to the GUI leaves the gateway serving (uptime continues), a
+relaunch adopts the existing instance rather than spawning a second one, and
+`provider-go stop` terminates it cleanly.
+
+## CLI ✅
+`provider-go` starts the UI (and the gateway), `provider-go gateway` runs headless,
+`provider-go status` reports state, `provider-go stop` stops a running gateway.
+
+## AUR packaging 🟡
+- `packaging/aur/PKGBUILD`, `.SRCINFO`, `publish.sh` present and validated locally.
+- `makepkg -sf` builds `provider-go-0.1.3-1-any.pkg.tar.zst`.
+- Package extracted and run: GUI starts, gateway listens and survives GUI exit.
+- NOT published: AUR new-account registration returns HTTP 503
+  ("temporarily closed"), so no account exists to push from.
+- Not verified: `pacman -U` installation (requires root).
+
 ## Phase 5 — Polish and release 🟡
 - Loading/empty states, validation messages, confirmation dialogs, snackbars,
   gateway status chip. ✅
