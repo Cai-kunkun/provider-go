@@ -27,6 +27,12 @@ internal fun OverviewPage(state: AppState, gatewayState: GatewayState) {
     val s = strings
     val providers by state.providers.collectAsState()
     val mappings by state.mappings.collectAsState()
+    // Free channels are part of what this app can reach, so leaving them out of
+    // the overview made nine built-in channels look like they did not exist.
+    // Only the channels that are enabled and usable without a login are
+    // counted as "usable now"; a login-only channel still needs the user.
+    val freeChannels by state.freeChannels.collectAsState()
+    val freeReady = freeChannels.count { it.usableNow }
 
     Column(verticalArrangement = Arrangement.spacedBy(Spacing.Large)) {
         PageHeader(
@@ -39,6 +45,11 @@ internal fun OverviewPage(state: AppState, gatewayState: GatewayState) {
             StatCard(s.statActive, providers.count { it.provider.enabled }.toString(), s.statActiveCaption, Modifier.weight(1f))
             StatCard(s.statKeys, providers.sumOf { it.keyCount }.toString(), s.statKeysCaption, Modifier.weight(1f))
             StatCard(s.statMappings, mappings.size.toString(), s.statMappingsCaption, Modifier.weight(1f))
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.Medium)) {
+            StatCard(s.statFreeChannels, freeChannels.size.toString(), s.statFreeChannelsCaption, Modifier.weight(1f))
+            StatCard(s.statFreeReady, freeReady.toString(), s.statFreeReadyCaption, Modifier.weight(1f))
         }
 
         Section(s.sectionGateway) {
@@ -79,11 +90,25 @@ internal fun OverviewPage(state: AppState, gatewayState: GatewayState) {
             ) {
                 Column(
                     modifier = Modifier.padding(Spacing.Medium),
-                    verticalArrangement = Arrangement.spacedBy(Spacing.ExtraSmall),
+                    verticalArrangement = Arrangement.spacedBy(Spacing.Small),
                 ) {
+                    // Both front doors are listed: an OpenAI client and an
+                    // Anthropic SDK take different paths, and the overview is
+                    // where a user looks first.
                     Text("POST /v1/chat/completions", style = MaterialTheme.typography.titleSmall)
                     Text(
                         s.endpointDescription,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text("POST /anthropic/v1/messages", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        s.endpointAnthropicMessages,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        s.endpointAnthropicHint,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

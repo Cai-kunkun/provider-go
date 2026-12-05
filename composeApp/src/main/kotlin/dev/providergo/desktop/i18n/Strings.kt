@@ -91,6 +91,10 @@ internal interface Strings {
     val statKeysCaption: String
     val statMappings: String
     val statMappingsCaption: String
+    val statFreeChannels: String
+    val statFreeChannelsCaption: String
+    val statFreeReady: String
+    val statFreeReadyCaption: String
     val sectionGateway: String
     val gatewayRunningAt: String
     val gatewayPointAgents: String

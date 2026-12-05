@@ -73,6 +73,19 @@ public class AppState(
         val active: Boolean
             get() = enabled && (channel.auth != FreeAuth.DEVICE_CODE || signedIn)
 
+        /**
+         * Whether a request would work right now with no further action.
+         *
+         * Stricter than [active]: a channel whose catalog is public is listed
+         * and routable while signed out, but inference still fails, so counting
+         * it as "usable" would be a promise the app cannot keep.
+         */
+        val usableNow: Boolean
+            get() = enabled && when (channel.auth) {
+                FreeAuth.NONE, FreeAuth.STATIC_TOKEN -> true
+                FreeAuth.DEVICE_CODE -> signedIn
+            }
+
         /** Whether the user has to do something before this channel works. */
         val needsLogin: Boolean
             get() = channel.auth == FreeAuth.DEVICE_CODE && !signedIn
