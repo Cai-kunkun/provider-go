@@ -29,6 +29,64 @@ package() {
   install -d "$pkgdir/usr/bin"
   cat > "$pkgdir/usr/bin/provider-go" <<'WRAPPER'
 #!/usr/bin/env bash
+# provider-go launcher.
+#
+# Works both for a system install (/usr/bin/provider-go with jars in
+# /usr/lib/provider-go) and a per-user install (~/.local/bin/provider-go with
+# jars in ~/.local/lib/provider-go). The jar directory is derived from this
+# script's own location, so no absolute path is baked in.
+set -euo pipefail
+
+# Resolve the real path of this script (it may be a symlink).
+self="${BASH_SOURCE[0]}"
+while [ -L "$self" ]; do
+  target="$(readlink "$self")"
+  case "$target" in
+    /*) self="$target" ;;
+    *)  self="$(dirname "$self")/$target" ;;
+  esac
+done
+bindir="$(cd "$(dirname "$self")" && pwd)"
+
+# Candidates, in order: sibling lib dir (per-user layout), then the system path.
+for candidate in \
+  "$(dirname "$bindir")/lib/provider-go" \
+  "/usr/lib/provider-go"
+do
+  if [ -d "$candidate" ]; then
+    LIBDIR="$candidate"
+    break
+  fi
+done
+
+if [ -z "${LIBDIR:-}" ]; then
+  echo "provider-go: could not locate the application jars (expected next to the launcher or in /usr/lib/provider-go)" >&2
+  exit 1
+fi
+
+JAVA_BIN="${PROVIDER_GO_JAVA:-java}"
+if ! command -v "$JAVA_BIN" >/dev/null 2>&1; then
+  echo "provider-go: java not found; install jre-openjdk or set PROVIDER_GO_JAVA" >&2
+  exit 1
+fi
+
+CP=""
+for jar in "$LIBDIR"/*.jar; do
+  [ -e "$jar" ] || continue
+  CP="${CP:+$CP:}$jar"
+done
+
+if [ -z "$CP" ]; then
+  echo "provider-go: no jars found in $LIBDIR" >&2
+  exit 1
+fi
+
+exec "$JAVA_BIN" \
+  -Dcompose.application.configure.swing.globals=true \
+  -cp "$CP" \
+  dev.providergo.desktop.MainKt "$@"
+WRAPPER'
+#!/usr/bin/env bash
 set -euo pipefail
 
 JAVA_BIN="${PROVIDER_GO_JAVA:-java}"
