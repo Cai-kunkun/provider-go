@@ -1,0 +1,46 @@
+-- Migration 1: version 1 -> version 2.
+--
+-- Adds provider management tables. `app_settings` already exists from version 1
+-- and is intentionally left untouched.
+
+CREATE TABLE IF NOT EXISTS provider (
+    id TEXT NOT NULL PRIMARY KEY,
+    name TEXT NOT NULL,
+    base_url TEXT NOT NULL,
+    default_model TEXT,
+    auth_header TEXT NOT NULL DEFAULT 'Authorization',
+    auth_prefix TEXT NOT NULL DEFAULT 'Bearer',
+    headers_json TEXT NOT NULL DEFAULT '{}',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS provider_key (
+    id TEXT NOT NULL PRIMARY KEY,
+    provider_id TEXT NOT NULL,
+    label TEXT NOT NULL,
+    hint TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    preferred INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    FOREIGN KEY (provider_id) REFERENCES provider(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS provider_key_provider_idx ON provider_key(provider_id);
+
+CREATE TABLE IF NOT EXISTS model_mapping (
+    source_model TEXT NOT NULL PRIMARY KEY,
+    target_model TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS route_entry (
+    provider_id TEXT NOT NULL PRIMARY KEY,
+    position INTEGER NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    FOREIGN KEY (provider_id) REFERENCES provider(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS route_entry_position_idx ON route_entry(position);

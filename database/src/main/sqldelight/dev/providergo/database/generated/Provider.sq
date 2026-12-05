@@ -1,0 +1,103 @@
+-- Providers and their routing configuration.
+--
+-- Secrets are NOT stored here. The `provider_key` table stores only metadata
+-- plus a non-sensitive display hint; the actual secret lives in the OS credential
+-- store, addressed by (provider_id, key_id).
+
+CREATE TABLE IF NOT EXISTS provider (
+    id TEXT NOT NULL PRIMARY KEY,
+    name TEXT NOT NULL,
+    base_url TEXT NOT NULL,
+    default_model TEXT,
+    auth_header TEXT NOT NULL DEFAULT 'Authorization',
+    auth_prefix TEXT NOT NULL DEFAULT 'Bearer',
+    headers_json TEXT NOT NULL DEFAULT '{}',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS provider_key (
+    id TEXT NOT NULL PRIMARY KEY,
+    provider_id TEXT NOT NULL,
+    label TEXT NOT NULL,
+    hint TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    preferred INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    FOREIGN KEY (provider_id) REFERENCES provider(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS provider_key_provider_idx ON provider_key(provider_id);
+
+-- Global model mapping: agent model name -> upstream model name.
+CREATE TABLE IF NOT EXISTS model_mapping (
+    source_model TEXT NOT NULL PRIMARY KEY,
+    target_model TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1
+);
+
+-- Ordered provider failover chain. Lower position is tried first.
+CREATE TABLE IF NOT EXISTS route_entry (
+    provider_id TEXT NOT NULL PRIMARY KEY,
+    position INTEGER NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    FOREIGN KEY (provider_id) REFERENCES provider(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS route_entry_position_idx ON route_entry(position);
+
+-- ---- Queries ----
+
+selectProviders:
+SELECT * FROM provider ORDER BY name COLLATE NOCASE;
+
+selectProviderById:
+SELECT * FROM provider WHERE id = ?;
+
+upsertProvider:
+INSERT OR REPLACE INTO provider(id, name, base_url, default_model, auth_header, auth_prefix, headers_json, enabled, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+deleteProvider:
+DELETE FROM provider WHERE id = ?;
+
+selectKeysByProvider:
+SELECT * FROM provider_key WHERE provider_id = ? ORDER BY preferred DESC, created_at ASC;
+
+selectKeyById:
+SELECT * FROM provider_key WHERE id = ?;
+
+upsertKey:
+INSERT OR REPLACE INTO provider_key(id, provider_id, label, hint, enabled, preferred, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+
+deleteKey:
+DELETE FROM provider_key WHERE id = ?;
+
+clearPreferredKeys:
+UPDATE provider_key SET preferred = 0 WHERE provider_id = ?;
+
+setPreferredKey:
+UPDATE provider_key SET preferred = 1 WHERE id = ?;
+
+selectMappings:
+SELECT * FROM model_mapping ORDER BY source_model COLLATE NOCASE;
+
+upsertMapping:
+INSERT OR REPLACE INTO model_mapping(source_model, target_model, enabled)
+VALUES (?, ?, ?);
+
+deleteMapping:
+DELETE FROM model_mapping WHERE source_model = ?;
+
+selectRouteEntries:
+SELECT * FROM route_entry ORDER BY position ASC;
+
+upsertRouteEntry:
+INSERT OR REPLACE INTO route_entry(provider_id, position, enabled)
+VALUES (?, ?, ?);
+
+deleteRouteEntry:
+DELETE FROM route_entry WHERE provider_id = ?;

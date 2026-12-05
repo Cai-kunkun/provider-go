@@ -1,0 +1,16 @@
+provider-go
+Copyright 2026 provider-go contributors
+
+This product includes software developed as part of the provider-go project.
+
+The following third-party libraries are used at runtime and are distributed
+under their own licenses (see each dependency's published license):
+
+- Kotlin standard library and kotlinx libraries — Apache License 2.0
+- Compose Multiplatform / Jetpack Compose — Apache License 2.0
+- Ktor (server and client) — Apache License 2.0
+- SQLDelight — Apache License 2.0
+- SQLite JDBC (org.xerial) — Apache License 2.0
+- SLF4J / Logback — MIT License / EPL 1.0 (Logback)
+- Netty — Apache License 2.0
+- JNA (net.java.dev.jna) — Apache License 2.0 / LGPL 2.1 (dual)

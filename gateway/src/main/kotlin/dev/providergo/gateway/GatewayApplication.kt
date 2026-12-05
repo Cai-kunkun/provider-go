@@ -1,0 +1,183 @@
+package dev.providergo.gateway
+
+import dev.providergo.core.AppInfo
+import dev.providergo.core.credentials.CredentialStore
+import dev.providergo.core.settings.AppSettings
+import dev.providergo.database.ProviderGoStore
+import dev.providergo.gateway.proxy.ProxyEngine
+import dev.providergo.gateway.proxy.ProxyResponder
+import dev.providergo.gateway.proxy.RoutePlanner
+import dev.providergo.gateway.proxy.SnapshotProvider
+import dev.providergo.gateway.proxy.PlanResult
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.cio.CIO
+import io.ktor.client.plugins.HttpTimeout
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.serialization.kotlinx.json.json
+import io.ktor.server.application.Application
+import io.ktor.server.application.call
+import io.ktor.server.application.install
+import io.ktor.server.plugins.calllogging.CallLogging
+import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.server.plugins.statuspages.StatusPages
+import io.ktor.server.request.receiveText
+import io.ktor.server.response.respond
+import io.ktor.server.response.respondText
+import io.ktor.server.routing.get
+import io.ktor.server.routing.post
+import io.ktor.server.routing.routing
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.slf4j.LoggerFactory
+
+/**
+ * Dependencies injected into the gateway application module.
+ *
+ * Passing these explicitly keeps the HTTP layer testable: tests supply an
+ * in-memory snapshot provider and a fake credential store.
+ */
+public class GatewayDependencies(
+    public val snapshotProvider: SnapshotProvider,
+    public val credentials: CredentialStore,
+    public val credentialService: String,
+    public val instance: InstanceInfo,
+    public val settings: () -> AppSettings,
+    public val startedAtMillis: Long = System.currentTimeMillis(),
+)
+
+/**
+ * Installs all gateway plugins and routes.
+ *
+ * Routes:
+ * - `GET /health` — unauthenticated liveness probe (no secrets, no config).
+ * - `POST /v1/chat/completions` — the OpenAI-compatible transparent proxy.
+ * - `/_admin/...` — bearer-protected management API.
+ */
+public fun Application.installGateway(deps: GatewayDependencies) {
+    val log = LoggerFactory.getLogger("dev.providergo.gateway.GatewayModule")
+    val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+    val httpClient = HttpClient(CIO) {
+        expectSuccess = false
+        install(HttpTimeout) {
+            connectTimeoutMillis = deps.settings().upstreamConnectTimeoutMillis
+            requestTimeoutMillis = null // the server manages per-request timeout
+        }
+    }
+
+    val engine = ProxyEngine(
+        client = httpClient,
+        credentials = { providerId, keyId ->
+            runCatching {
+                deps.credentials.get(deps.credentialService, credentialAccount(providerId, keyId))
+            }.getOrNull()
+        },
+        json = json,
+    )
+    val responder = ProxyResponder(engine)
+
+    install(ContentNegotiation) { json(json) }
+    install(CallLogging) { filter { call -> call.request.local.uri.startsWith("/v1") } }
+
+    install(StatusPages) {
+        exception<Throwable> { call, cause ->
+            log.error("Unhandled gateway error", cause)
+            if (!call.response.isCommitted) {
+                call.respond(
+                    HttpStatusCode.InternalServerError,
+                    mapOf("error" to "internal_error"),
+                )
+            }
+        }
+    }
+
+    val management = ManagementApi(
+        token = deps.instance.token,
+        info = {
+            val settings = deps.settings()
+            GatewayInfo(
+                version = AppInfo.VERSION,
+                host = deps.instance.host,
+                port = deps.instance.port,
+                pid = deps.instance.pid,
+                uptimeSeconds = (System.currentTimeMillis() - deps.startedAtMillis) / 1000,
+                settings = SettingsDto.from(settings),
+            )
+        },
+    )
+
+    routing {
+        get("/health") {
+            call.respond(
+                HealthResponse(
+                    status = "ok",
+                    service = AppInfo.NAME,
+                    version = AppInfo.VERSION,
+                    uptimeSeconds = (System.currentTimeMillis() - deps.startedAtMillis) / 1000,
+                ),
+            )
+        }
+
+        post("/v1/chat/completions") {
+            handleChatCompletions(call, deps, responder, json, log)
+        }
+
+        with(management) { installAdminRoutes() }
+    }
+
+    // Release the shared client when the application stops.
+    monitor.subscribe(io.ktor.server.application.ApplicationStopped) {
+        httpClient.close()
+        log.info("Gateway HTTP client closed")
+    }
+}
+
+private suspend fun handleChatCompletions(
+    call: io.ktor.server.application.ApplicationCall,
+    deps: GatewayDependencies,
+    responder: ProxyResponder,
+    json: Json,
+    log: org.slf4j.Logger,
+) {
+    val rawBody = call.receiveText()
+    val body = runCatching { json.parseToJsonElement(rawBody).jsonObject }.getOrNull()
+    if (body == null) {
+        call.respondText(
+            """{"error":{"type":"invalid_request_error","message":"Request body must be a JSON object"}}""",
+            ContentType.Application.Json,
+            HttpStatusCode.BadRequest,
+        )
+        return
+    }
+
+    val requestedModel = (body["model"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull()
+    val isStream = (body["stream"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull()?.toBooleanStrictOrNull() ?: false
+
+    val snapshot = deps.snapshotProvider.snapshot()
+    when (val plan = RoutePlanner.plan(snapshot, requestedModel)) {
+        is PlanResult.Unroutable -> {
+            call.respondText(
+                """{"error":{"type":"no_provider_available","message":${quote(plan.reason)}}}""",
+                ContentType.Application.Json,
+                HttpStatusCode.ServiceUnavailable,
+            )
+        }
+        is PlanResult.Ok -> responder.respond(call, body, plan.attempts, isStream)
+    }
+}
+
+private fun kotlinx.serialization.json.JsonPrimitive.contentOrNull(): String? =
+    if (this is kotlinx.serialization.json.JsonNull) null else content
+
+private fun quote(value: String): String =
+    "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n") + "\""
+
+/** Credential-store account identifier for a provider key. */
+public fun credentialAccount(providerId: String, keyId: String): String = "$providerId/$keyId"
+
+/** Credential-store service name. */
+public const val CREDENTIAL_SERVICE: String = "provider-go"

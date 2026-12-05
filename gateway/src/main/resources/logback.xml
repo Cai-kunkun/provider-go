@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Base logging configuration for provider-go.
+
+  Application logs go to STDOUT at INFO by default. The level for the
+  application's own packages can be overridden with the PROVIDER_GO_LOG_LEVEL
+  environment variable (e.g. DEBUG) without touching this file.
+-->
+<configuration>
+    <appender name="STDOUT" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder>
+            <pattern>%d{HH:mm:ss.SSS} %-5level %logger{36} - %msg%n</pattern>
+        </encoder>
+    </appender>
+
+    <!-- Third-party libraries are noisy at DEBUG; keep them at WARN or above. -->
+    <logger name="io.netty" level="WARN"/>
+    <logger name="io.ktor.server" level="INFO"/>
+    <logger name="org.xerial" level="WARN"/>
+    <logger name="com.zaxxer" level="WARN"/>
+
+    <logger name="dev.providergo" level="${PROVIDER_GO_LOG_LEVEL:-INFO}"/>
+
+    <root level="INFO">
+        <appender-ref ref="STDOUT"/>
+    </root>
+</configuration>

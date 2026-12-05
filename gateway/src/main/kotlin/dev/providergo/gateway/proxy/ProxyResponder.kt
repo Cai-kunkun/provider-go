@@ -1,0 +1,115 @@
+package dev.providergo.gateway.proxy
+
+import io.ktor.http.ContentType
+import io.ktor.http.HttpStatusCode
+import io.ktor.server.application.ApplicationCall
+import io.ktor.server.response.respondOutputStream
+import io.ktor.server.response.respondText
+import io.ktor.server.response.respondTextWriter
+import io.ktor.utils.io.ByteReadChannel
+import io.ktor.utils.io.readAvailable
+import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.JsonObject
+import org.slf4j.LoggerFactory
+
+/**
+ * Bridges [ProxyEngine] output to a Ktor [ApplicationCall].
+ *
+ * Streaming bodies are written chunk-by-chunk inside the upstream response
+ * scope, so the full body is never buffered. A client disconnect cancels the
+ * coroutine, which cancels the upstream read through structured concurrency.
+ */
+public class ProxyResponder(
+    private val engine: ProxyEngine,
+) {
+    private val log = LoggerFactory.getLogger(ProxyResponder::class.java)
+
+    /**
+     * Executes [attempts] and writes the result.
+     *
+     * @return `true` when a response was written to the client.
+     */
+    public suspend fun respond(
+        call: ApplicationCall,
+        body: JsonObject,
+        attempts: List<Attempt>,
+        isStream: Boolean,
+    ): Boolean {
+        var wrote = false
+        val result = try {
+            engine.execute(body, attempts, isStream) { response ->
+                when (response) {
+                    is UpstreamResponse.Buffered -> {
+                        val status = HttpStatusCode.fromValue(response.status)
+                        val type = response.contentType
+                            ?.let { runCatching { ContentType.parse(it) }.getOrNull() }
+                            ?: ContentType.Application.Json
+                        call.respondText(response.body, type, status)
+                    }
+                    is UpstreamResponse.Streaming -> {
+                        // respondOutputStream exposes the real OutputStream, so each SSE
+                        // chunk can be flushed immediately and reaches the client
+                        // progressively instead of at the end of the response.
+                        call.respondOutputStream(
+                            contentType = ContentType.Text.EventStream,
+                            status = HttpStatusCode.fromValue(response.status),
+                        ) {
+                            copyProgressive(response.channel, this)
+                        }
+                    }
+                }
+                wrote = true
+            }
+        } catch (cancelled: CancellationException) {
+            log.debug("Proxy cancelled: client disconnected")
+            throw cancelled
+        } catch (error: Exception) {
+            if (wrote) {
+                // Response already partially sent: nothing safe to do but log and end.
+                log.warn("Proxy stream terminated after response started", error)
+            } else {
+                log.error("Proxy failed before writing a response", error)
+                writeError(call, 502, "Gateway failed to relay the upstream response")
+                wrote = true
+            }
+            return wrote
+        }
+
+        if (!wrote && result is ExecuteResult.Exhausted) {
+            writeError(call, result.status, result.message)
+            wrote = true
+        }
+        return wrote
+    }
+
+    /** Copies [source] to [sink] chunk by chunk, flushing after every write. */
+    private suspend fun copyProgressive(source: ByteReadChannel, sink: java.io.OutputStream) {
+        val buffer = ByteArray(BUFFER_SIZE)
+        while (true) {
+            val read = source.readAvailable(buffer, 0, buffer.size)
+            if (read == -1) break
+            if (read > 0) {
+                sink.write(buffer, 0, read)
+                sink.flush()
+            }
+        }
+    }
+
+    private suspend fun writeError(call: ApplicationCall, status: Int, message: String) {
+        if (call.response.isCommitted) return
+        call.respondText(
+            """{"error":{"type":"gateway_error","message":${escape(message)}}}""",
+            ContentType.Application.Json,
+            HttpStatusCode.fromValue(status),
+        )
+    }
+
+    private fun escape(value: String): String = "\"" + value
+        .replace("\\", "\\\\")
+        .replace("\"", "\\\"")
+        .replace("\n", "\\n") + "\""
+
+    private companion object {
+        const val BUFFER_SIZE = 8 * 1024
+    }
+}
