@@ -47,7 +47,10 @@ import dev.providergo.desktop.state.AppState
 import dev.providergo.desktop.state.UiMessage
 import dev.providergo.desktop.theme.Spacing
 import dev.providergo.desktop.ui.components.EmptyState
+import dev.providergo.desktop.ui.components.AppCard
 import dev.providergo.desktop.ui.components.PageHeading
+import dev.providergo.desktop.ui.components.PillTone
+import dev.providergo.desktop.ui.components.StatusPill
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -146,14 +149,7 @@ private fun FreeChannelCard(
 ) {
     val s = strings
     val handler = LocalUriHandler.current
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-    ) {
-        Column(
-            modifier = Modifier.padding(Spacing.Medium),
-            verticalArrangement = Arrangement.spacedBy(Spacing.Small),
-        ) {
+    AppCard(Modifier.fillMaxWidth()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -222,27 +218,18 @@ private fun FreeChannelCard(
                     else -> Unit
                 }
             }
-        }
     }
 }
 
-/** A compact status pill. */
-@Composable
-private fun StatusBadge(text: String, tone: BadgeTone) {
-    val (bg, fg) = when (tone) {
-        BadgeTone.OK -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
-        BadgeTone.WARN -> MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
-        BadgeTone.NEUTRAL -> MaterialTheme.colorScheme.surfaceContainerHighest to MaterialTheme.colorScheme.onSurfaceVariant
-    }
-    Surface(color = bg, shape = MaterialTheme.shapes.small) {
-        Text(
-            text,
-            style = MaterialTheme.typography.labelSmall,
-            color = fg,
-            modifier = Modifier.padding(horizontal = Spacing.Small, vertical = Spacing.ExtraSmall),
-        )
-    }
+/** Maps the page's local tone to the shared pill tone. */
+private fun badgeTone(tone: BadgeTone): PillTone = when (tone) {
+    BadgeTone.OK -> PillTone.OK
+    BadgeTone.WARN -> PillTone.WARN
+    BadgeTone.NEUTRAL -> PillTone.NEUTRAL
 }
+
+@Composable
+private fun StatusBadge(text: String, tone: BadgeTone) = StatusPill(text, badgeTone(tone))
 
 private enum class BadgeTone { OK, WARN, NEUTRAL }
 

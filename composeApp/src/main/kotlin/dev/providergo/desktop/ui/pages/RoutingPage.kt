@@ -28,6 +28,7 @@ import dev.providergo.desktop.state.UiMessage
 import dev.providergo.desktop.theme.Spacing
 import dev.providergo.desktop.ui.components.EmptyState
 import dev.providergo.desktop.ui.components.LabeledField
+import dev.providergo.desktop.ui.components.OutlinedPanel
 import dev.providergo.desktop.ui.components.PageHeading
 import dev.providergo.desktop.ui.components.Section
 import kotlinx.coroutines.CoroutineScope
@@ -60,11 +61,7 @@ internal fun RoutingPage(state: AppState, scope: CoroutineScope) {
                     body = s.noFailoverBody,
                 )
             } else {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(modifier = Modifier.padding(Spacing.Medium), verticalArrangement = Arrangement.spacedBy(Spacing.Small)) {
+                OutlinedPanel(Modifier.fillMaxWidth()) {
                         Text(
                             s.failoverOrderHint,
                             style = MaterialTheme.typography.bodySmall,
@@ -127,11 +124,7 @@ internal fun RoutingPage(state: AppState, scope: CoroutineScope) {
                     body = s.noMappingsBody,
                 )
             } else {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(modifier = Modifier.padding(Spacing.Medium), verticalArrangement = Arrangement.spacedBy(Spacing.Small)) {
+                OutlinedPanel(Modifier.fillMaxWidth()) {
                         mappings.forEach { mapping ->
                             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Text(
@@ -151,8 +144,6 @@ internal fun RoutingPage(state: AppState, scope: CoroutineScope) {
                                     scope.launch { runCatching { state.deleteMapping(mapping.sourceModel) } }
                                 }) { Text(s.delete, color = MaterialTheme.colorScheme.error) }
                             }
-                        }
-                    }
                 }
             }
         }

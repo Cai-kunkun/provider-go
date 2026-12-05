@@ -31,7 +31,11 @@ import dev.providergo.desktop.state.UiMessage
 import dev.providergo.desktop.theme.Spacing
 import dev.providergo.desktop.ui.components.ConfirmDialog
 import dev.providergo.desktop.ui.components.EmptyState
+import dev.providergo.desktop.ui.components.AppCard
+import dev.providergo.desktop.ui.components.Hairline
 import dev.providergo.desktop.ui.components.PageHeading
+import dev.providergo.desktop.ui.components.PillTone
+import dev.providergo.desktop.ui.components.StatusPill
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import dev.providergo.desktop.i18n.format
@@ -153,34 +157,39 @@ private fun ProviderCard(
     onToggleEnabled: (Boolean) -> Unit,
 ) {
     val s = strings
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-    ) {
-        Column(modifier = Modifier.padding(Spacing.Medium), verticalArrangement = Arrangement.spacedBy(Spacing.Small)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(modifier = Modifier.weight(1f)) {
+    AppCard(Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(ui.provider.name, style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        ui.provider.baseUrl,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    Spacer(Modifier.width(Spacing.Small))
+                    // An enabled/disabled provider is the first thing a user
+                    // scans for, so it gets a pill instead of relying on the
+                    // switch position alone.
+                    StatusPill(
+                        if (ui.provider.enabled) s.freeBadgeReady else s.freeBadgeDisabled,
+                        if (ui.provider.enabled) PillTone.OK else PillTone.NEUTRAL,
                     )
                 }
-                Switch(checked = ui.provider.enabled, onCheckedChange = onToggleEnabled)
+                Text(
+                    ui.provider.baseUrl,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.Large)) {
-                Meta(s.metaDefaultModel, ui.provider.defaultModel ?: "—")
-                Meta(s.metaApiKeys, format(s.keysEnabled, "enabled" to ui.enabledKeyCount, "total" to ui.keyCount))
-                Meta(s.metaHeaders, if (ui.provider.headers.isEmpty()) s.none else ui.provider.headers.size.toString())
-            }
-            HorizontalDivider()
-            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.Small)) {
-                TextButton(onClick = onManageKeys) { Text(s.apiKeys) }
-                TextButton(onClick = onEdit) { Text(s.edit) }
-                TextButton(onClick = onDelete) {
-                    Text(s.delete, color = MaterialTheme.colorScheme.error)
-                }
+            Switch(checked = ui.provider.enabled, onCheckedChange = onToggleEnabled)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.Large)) {
+            Meta(s.metaDefaultModel, ui.provider.defaultModel ?: "—")
+            Meta(s.metaApiKeys, format(s.keysEnabled, "enabled" to ui.enabledKeyCount, "total" to ui.keyCount))
+            Meta(s.metaHeaders, if (ui.provider.headers.isEmpty()) s.none else ui.provider.headers.size.toString())
+        }
+        Hairline()
+        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.Small)) {
+            TextButton(onClick = onManageKeys) { Text(s.apiKeys) }
+            TextButton(onClick = onEdit) { Text(s.edit) }
+            TextButton(onClick = onDelete) {
+                Text(s.delete, color = MaterialTheme.colorScheme.error)
             }
         }
     }

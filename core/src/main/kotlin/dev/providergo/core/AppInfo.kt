@@ -12,5 +12,5 @@ public object AppInfo {
      *
      * Keep in sync with the version declared in the root build script.
      */
-    public const val VERSION: String = "0.4.2"
+    public const val VERSION: String = "0.5.0"
 }

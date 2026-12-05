@@ -26,9 +26,11 @@ import dev.providergo.desktop.i18n.strings
 import dev.providergo.desktop.state.AppState
 import dev.providergo.desktop.theme.Spacing
 import dev.providergo.desktop.ui.components.LabeledField
+import dev.providergo.desktop.ui.components.AppCard
 import dev.providergo.desktop.ui.components.PageHeading
 import dev.providergo.desktop.ui.components.Section
-import dev.providergo.desktop.ui.components.StatusLine
+import dev.providergo.desktop.ui.components.PillTone
+import dev.providergo.desktop.ui.components.StatusPill
 
 @Composable
 internal fun SettingsPage(
@@ -42,14 +44,7 @@ internal fun SettingsPage(
         PageHeading(title = s.settingsTitle, subtitle = s.settingsSubtitle)
 
         Section(s.sectionAppearance) {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(
-                    modifier = Modifier.padding(Spacing.Medium),
-                    verticalArrangement = Arrangement.spacedBy(Spacing.Small),
-                ) {
+            AppCard(Modifier.fillMaxWidth()) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             s.themeLabel,
@@ -109,19 +104,11 @@ internal fun SettingsPage(
                         seedColor = settings.seedColor,
                         onSeedChange = { onSettingsChange(settings.copy(seedColor = it)) },
                     )
-                }
             }
         }
 
         Section(s.sectionRetry) {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(
-                    modifier = Modifier.padding(Spacing.Medium),
-                    verticalArrangement = Arrangement.spacedBy(Spacing.Small),
-                ) {
+            AppCard(Modifier.fillMaxWidth()) {
                     Text(
                         s.retryDescription,
                         style = MaterialTheme.typography.bodySmall,
@@ -155,16 +142,11 @@ internal fun SettingsPage(
                             modifier = Modifier.weight(1f),
                         )
                     }
-                }
             }
         }
 
         Section(s.sectionStartup) {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(modifier = Modifier.padding(Spacing.Medium)) {
+            AppCard(Modifier.fillMaxWidth()) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Switch(
                             checked = settings.autoStartGateway,
@@ -173,19 +155,11 @@ internal fun SettingsPage(
                         Spacer(Modifier.width(Spacing.Small))
                         Text(s.autoStartLabel, style = MaterialTheme.typography.bodyMedium)
                     }
-                }
             }
         }
 
         Section(s.sectionStorage) {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(
-                    modifier = Modifier.padding(Spacing.Medium),
-                    verticalArrangement = Arrangement.spacedBy(Spacing.ExtraSmall),
-                ) {
+            AppCard(Modifier.fillMaxWidth()) {
                     Text(
                         format(s.dataDirectory, "path" to state.paths.dataDir),
                         style = MaterialTheme.typography.bodySmall,
@@ -207,8 +181,7 @@ internal fun SettingsPage(
                             MaterialTheme.colorScheme.error
                         },
                     )
-                    StatusLine(s.keysNeverInSqlite, ok = true)
-                }
+                    StatusPill(s.keysNeverInSqlite, PillTone.OK)
             }
         }
     }

@@ -39,7 +39,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)
             packageName = "provider-go"
-            packageVersion = "0.4.2"
+            packageVersion = "0.5.0"
             description = "Manage AI API providers and expose a unified local API gateway."
             vendor = "provider-go"
 
