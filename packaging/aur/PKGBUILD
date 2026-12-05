@@ -1,6 +1,6 @@
 # Maintainer: provider-go contributors <https://github.com/Cai-kunkun/provider-go>
 pkgname=provider-go
-pkgver=0.3.5
+pkgver=0.3.6
 pkgrel=1
 pkgdesc="Manage OpenAI-compatible AI providers and run a local Chat Completions gateway"
 arch=('any')
@@ -10,7 +10,7 @@ depends=('jre-openjdk' 'bash')
 makedepends=('jdk-openjdk')
 options=('!strip')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('7bf055797e2192602da36e4937486d504360e199b1066df8afc1142ba8bac763')
+sha256sums=('ac51a58dfc3afb32c43a823a95849888e608f886b314376b2985486a6543a640')
 
 build() {
   cd "$pkgname-$pkgver"
