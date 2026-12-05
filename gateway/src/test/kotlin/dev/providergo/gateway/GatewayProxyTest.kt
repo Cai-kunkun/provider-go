@@ -290,19 +290,66 @@ class GatewayProxyTest {
     }
 
     @Test
-    fun `lists models from the upstream when available`() = withClient { client ->
+    fun `aggregates models from every provider with a provider prefix`() = withClient { client ->
+        val upstreamA = MockUpstream().apply { modelIds = listOf("model-a1", "model-a2") }
+        val upstreamB = MockUpstream().apply { modelIds = listOf("model-b1") }
+        val base = startGateway(
+            upstream = upstreamA,
+            providers = listOf(
+                provider("p1", "http://127.0.0.1:${upstreamA.port}/v1").copy(name = "alpha"),
+                provider("p2", "http://127.0.0.1:${upstreamB.port}/v1").copy(name = "beta"),
+            ),
+            keys = mapOf("p1" to listOf(key("k1", "p1")), "p2" to listOf(key("k2", "p2"))),
+            order = listOf("p1", "p2"),
+            secrets = mapOf(secretKey("p1", "k1") to "sk-a", secretKey("p2", "k2") to "sk-b"),
+        )
+        mocks += upstreamB
+
+        val body = client.get("$base/v1/models").bodyAsText()
+        assertTrue(body.contains("\"alpha/model-a1\""), body)
+        assertTrue(body.contains("\"alpha/model-a2\""), body)
+        assertTrue(body.contains("\"beta/model-b1\""), body)
+        // Upstream extras are preserved.
+        assertTrue(body.contains("context_window"), body)
+    }
+
+    @Test
+    fun `a provider-prefixed model is routed to that provider`() = withClient { client ->
+        val upstreamA = MockUpstream()
+        val upstreamB = MockUpstream()
+        val base = startGateway(
+            upstream = upstreamA,
+            providers = listOf(
+                provider("p1", "http://127.0.0.1:${upstreamA.port}/v1").copy(name = "alpha"),
+                provider("p2", "http://127.0.0.1:${upstreamB.port}/v1").copy(name = "beta"),
+            ),
+            keys = mapOf("p1" to listOf(key("k1", "p1")), "p2" to listOf(key("k2", "p2"))),
+            order = listOf("p1", "p2"),
+            secrets = mapOf(secretKey("p1", "k1") to "sk-a", secretKey("p2", "k2") to "sk-b"),
+        )
+        mocks += upstreamB
+
+        val response = client.chat(base, """{"model":"beta/model-b1","messages":[]}""")
+        assertEquals(HttpStatusCode.OK, response.status)
+
+        // Only the pinned provider was contacted, and the prefix was stripped.
+        assertEquals(0, upstreamA.count())
+        val recorded = upstreamB.requests.single()
+        assertEquals("Bearer sk-b", recorded.authorization)
+        assertTrue(recorded.body.contains("\"model\":\"model-b1\""), recorded.body)
+    }
+
+    @Test
+    fun `a model with a slash but unknown prefix passes through unchanged`() = withClient { client ->
         val upstream = MockUpstream()
         val base = startGateway(
             upstream = upstream,
-            providers = listOf(provider("p1", "http://127.0.0.1:${upstream.port}/v1")),
+            providers = listOf(provider("p1", "http://127.0.0.1:${upstream.port}/v1").copy(name = "alpha")),
             keys = mapOf("p1" to listOf(key("k1", "p1"))),
             secrets = mapOf(secretKey("p1", "k1") to "sk"),
         )
-        val response = client.get("$base/v1/models")
-        assertEquals(HttpStatusCode.OK, response.status)
-        val body = response.bodyAsText()
-        assertTrue(body.contains("upstream-model-a"), body)
-        assertEquals(1, upstream.count())
+        client.chat(base, """{"model":"meta-llama/Llama-3","messages":[]}""")
+        assertTrue(upstream.requests.last().body.contains("meta-llama/Llama-3"))
     }
 
     @Test
@@ -318,11 +365,11 @@ class GatewayProxyTest {
             mappings = listOf(dev.providergo.core.domain.ModelMapping("fast", "gpt-4o-mini")),
             secrets = mapOf(secretKey("p1", "k1") to "sk"),
         )
-        val response = client.get("$base/v1/models")
-        assertEquals(HttpStatusCode.OK, response.status)
-        val body = response.bodyAsText()
-        assertTrue(body.contains("provider-default-model"), body)
-        assertTrue(body.contains("gpt-4o-mini"), body)
+        val body = client.get("$base/v1/models").bodyAsText()
+        // The configured default is still listed, prefixed with its provider.
+        assertTrue(body.contains("/provider-default-model"), body)
+        // Mappings stay unprefixed: they are gateway-level aliases.
+        assertTrue(body.contains("\"fast\""), body)
     }
 
     @Test

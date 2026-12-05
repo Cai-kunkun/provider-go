@@ -33,6 +33,7 @@ import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -218,54 +219,112 @@ private suspend fun handleListModels(
         return
     }
 
-    // Try upstream, in the same provider/key order a chat request would use.
-    for (provider in snapshot.orderedProviders()) {
-        val secret = snapshot.keysFor(provider.id)
-            .firstNotNullOfOrNull { key ->
-                runCatching {
-                    deps.credentials.get(deps.credentialService, credentialAccount(provider.id, key.id))
-                }.getOrNull()?.takeIf { it.isNotEmpty() }
-            }
-            ?: continue
-
-        val url = provider.baseUrl.trimEnd('/') + "/models"
-        val body = runCatching {
-            val response = httpClient.get(url) {
-                header(provider.authHeader, authValue(provider.authPrefix, secret))
-                provider.headers.forEach { (name, value) -> header(name, value) }
-                timeout { requestTimeoutMillis = 15_000 }
-            }
-            if (response.status.value in 200..299) {
-                response.bodyAsText()
-            } else {
-                null
-            }
-        }.getOrNull()
-
-        if (body != null) {
-            call.respondText(body, ContentType.Application.Json, HttpStatusCode.OK)
-            return
-        }
-        log.info("Upstream model listing failed for provider={}", provider.id)
-    }
-
-    // Fallback: synthesise from configuration.
-    val ids = buildList {
-        snapshot.providers.filter { it.enabled }.forEach { provider ->
-            provider.defaultModel?.takeIf { it.isNotBlank() }?.let(::add)
-        }
-        snapshot.mappings.filter { it.enabled }.forEach { add(it.sourceModel); add(it.targetModel) }
-    }.distinct().sorted()
-
+    // Aggregate every enabled provider. Each model id is prefixed with the
+    // provider name so a client that picks an id is routed back to the same
+    // upstream.
     val created = System.currentTimeMillis() / 1000
-    val data = ids.joinToString(",") { id ->
-        """{"id":${quote(id)},"object":"model","created":$created,"owned_by":"provider-go"}"""
+    val entries = mutableListOf<kotlinx.serialization.json.JsonObject>()
+
+    for (provider in snapshot.orderedProviders()) {
+        val secret = snapshot.keysFor(provider.id).firstNotNullOfOrNull { key ->
+            runCatching {
+                deps.credentials.get(deps.credentialService, credentialAccount(provider.id, key.id))
+            }.getOrNull()?.takeIf { it.isNotEmpty() }
+        }
+
+        val models = if (secret != null) {
+            fetchUpstreamModels(httpClient, provider, secret, json, log)
+        } else {
+            log.info("No stored key for provider={}; listing its configured model only", provider.id)
+            emptyList()
+        }.ifEmpty {
+            provider.defaultModel?.takeIf { it.isNotBlank() }
+                ?.let { listOf(ModelEntry(id = it, extra = emptyMap())) }
+                ?: emptyList()
+        }
+
+        for (model in models) {
+            val pinned = provider.name + RoutePlanner.PROVIDER_SEPARATOR + model.id
+            val fields = linkedMapOf<String, kotlinx.serialization.json.JsonElement>(
+                "id" to kotlinx.serialization.json.JsonPrimitive(pinned),
+                "object" to kotlinx.serialization.json.JsonPrimitive("model"),
+            )
+            model.extra.forEach { (k, v) -> fields[k] = v }
+            if (!fields.containsKey("created")) {
+                fields["created"] = kotlinx.serialization.json.JsonPrimitive(created)
+            }
+            if (!fields.containsKey("owned_by")) {
+                fields["owned_by"] = kotlinx.serialization.json.JsonPrimitive(provider.name)
+            }
+            entries += kotlinx.serialization.json.JsonObject(fields)
+        }
     }
-    call.respondText(
-        """{"object":"list","data":[$data]}""",
-        ContentType.Application.Json,
-        HttpStatusCode.OK,
+
+    // Mappings are gateway-level aliases that work across providers.
+    snapshot.mappings.filter { it.enabled }.forEach { mapping ->
+        entries += kotlinx.serialization.json.JsonObject(
+            linkedMapOf(
+                "id" to kotlinx.serialization.json.JsonPrimitive(mapping.sourceModel),
+                "object" to kotlinx.serialization.json.JsonPrimitive("model"),
+                "created" to kotlinx.serialization.json.JsonPrimitive(created),
+                "owned_by" to kotlinx.serialization.json.JsonPrimitive("provider-go"),
+            ),
+        )
+    }
+
+    val payload = kotlinx.serialization.json.JsonObject(
+        linkedMapOf(
+            "object" to kotlinx.serialization.json.JsonPrimitive("list"),
+            "data" to kotlinx.serialization.json.JsonArray(entries),
+        ),
     )
+    call.respondText(json.encodeToString(kotlinx.serialization.json.JsonObject.serializer(), payload), ContentType.Application.Json, HttpStatusCode.OK)
+}
+
+/** A model id plus any extra fields reported upstream. */
+private data class ModelEntry(
+    val id: String,
+    val extra: Map<String, kotlinx.serialization.json.JsonElement>,
+)
+
+/**
+ * Fetches `GET {base}/models` for one provider.
+ *
+ * Returns an empty list when the provider is unreachable or the response is not
+ * a model list. Failures are logged and never abort the aggregate listing.
+ */
+private suspend fun fetchUpstreamModels(
+    httpClient: HttpClient,
+    provider: dev.providergo.core.domain.Provider,
+    secret: String,
+    json: Json,
+    log: org.slf4j.Logger,
+): List<ModelEntry> {
+    val url = provider.baseUrl.trimEnd('/') + "/models"
+    val body = runCatching {
+        val response = httpClient.get(url) {
+            header(provider.authHeader, authValue(provider.authPrefix, secret))
+            provider.headers.forEach { (name, value) -> header(name, value) }
+            timeout { requestTimeoutMillis = 15_000 }
+        }
+        if (response.status.value in 200..299) response.bodyAsText() else null
+    }.getOrNull() ?: run {
+        log.info("Upstream model listing failed for provider={}", provider.id)
+        return emptyList()
+    }
+
+    return runCatching {
+        val root = json.parseToJsonElement(body).jsonObject
+        val data = root["data"]?.jsonArray ?: return@runCatching emptyList()
+        data.mapNotNull { element ->
+            val obj = element.jsonObject
+            val id = obj["id"]?.jsonPrimitive?.content ?: return@mapNotNull null
+            ModelEntry(id = id, extra = obj - "id")
+        }
+    }.getOrElse {
+        log.info("Could not parse the model list from provider={}", provider.id)
+        emptyList()
+    }
 }
 
 /** Builds the auth header value the same way the proxy engine does. */

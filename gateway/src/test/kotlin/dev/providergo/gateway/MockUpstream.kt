@@ -34,6 +34,10 @@ internal class MockUpstream : AutoCloseable {
     /** Status returned by GET /models; set to a non-2xx value to test fallback. */
     @Volatile
     var modelsStatus: Int = 200
+
+    /** Model ids this upstream advertises. */
+    @Volatile
+    var modelIds: List<String> = listOf("upstream-model-a", "upstream-model-b")
     private val script = ConcurrentLinkedQueue<Scripted>()
 
     private val socket = ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1"))
@@ -95,7 +99,10 @@ internal class MockUpstream : AutoCloseable {
                 out.flush()
                 return
             }
-            val listing = """{"object":"list","data":[{"id":"upstream-model-a","object":"model"},{"id":"upstream-model-b","object":"model"}]}"""
+            val items = modelIds.joinToString(",") {
+                "{\"id\":\"$it\",\"object\":\"model\",\"context_window\":1000}"
+            }
+            val listing = "{\"object\":\"list\",\"data\":[$items]}"
             val bytes = listing.toByteArray(Charsets.UTF_8)
             val out = BufferedOutputStream(socket.getOutputStream())
             writeHead(out, 200, "application/json", bytes.size)
