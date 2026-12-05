@@ -44,6 +44,14 @@ class EncryptedFileCredentialStoreTest {
 
     @Test
     fun `directory is traversable and files are owner only`() {
+        // POSIX permissions do not exist on Windows; the ACL model differs and is
+        // applied by the OS to the user profile. Assert nothing there rather than
+        // pretending to have verified it.
+        org.junit.jupiter.api.Assumptions.assumeTrue(
+            java.nio.file.FileSystems.getDefault().supportedFileAttributeViews().contains("posix"),
+            "POSIX file permissions are not supported on this platform",
+        )
+
         val dir = kotlin.io.path.createTempDirectory("provider-go-creds")
         try {
             val store = EncryptedFileCredentialStore(dir.resolve("secrets"))
