@@ -338,6 +338,12 @@ private suspend fun fetchFreeChannelModels(
     json: Json,
     log: org.slf4j.Logger,
 ): List<ModelEntry> {
+    // A channel whose catalog needs an endpoint the gateway does not call
+    // (TRAE's per-agent batch RPC) still has known callable models; listing
+    // those beats showing a channel with no models at all.
+    if (channel.fixedModels.isNotEmpty()) {
+        return channel.fixedModels.map { ModelEntry(id = it, extra = emptyMap()) }
+    }
     val authHeaderValue: String? = when (channel.auth) {
         dev.providergo.core.freemodel.FreeAuth.NONE -> null
         dev.providergo.core.freemodel.FreeAuth.STATIC_TOKEN ->

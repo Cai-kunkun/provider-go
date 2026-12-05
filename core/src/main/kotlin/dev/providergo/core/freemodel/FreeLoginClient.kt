@@ -78,6 +78,7 @@ public class FreeLoginClient(
         FreeChannels.RACCOON.id -> startRaccoonLogin(channel)
         FreeChannels.ZCODE.id -> startZcodeLogin(channel)
         FreeChannels.MINIMAX.id -> startMinimaxLogin(channel)
+        FreeChannels.TRAE.id -> startTraeLogin(channel)
         FreeChannels.LOOMY.id -> throw FreeLoginException(
             "Loomy 的登录需要在界面上填写手机号与短信验证码",
         )
@@ -679,6 +680,166 @@ public class FreeLoginClient(
         )
     }
 
+    /**
+     * TRAE: loopback redirect.
+     *
+     * The console's `/authorization` page calls back to a local server with
+     * `refreshToken`, `userJwt` and `userInfo`. Those are exchanged for an
+     * access token on the OAuth host; the machine and device ids minted here
+     * are reused by every later request, because a changing machine identity is
+     * what the endpoint's risk control reacts to.
+     *
+     * The callback parameter is `auth_callback_url`. Sending `callback_url` (the
+     * obvious guess) leaves the page stuck on "authorizing" forever, because the
+     * vendor never learns where to call back.
+     */
+    private fun startTraeLogin(channel: FreeChannel): PendingLogin {
+        val machineId = java.util.UUID.randomUUID().toString().replace("-", "")
+        val deviceId = java.util.UUID.randomUUID().toString().replace("-", "")
+        val joined = machineId + deviceId
+        val traceId = if (joined.length >= 16) joined.takeLast(16) else joined.padStart(16, '0')
+
+        val server = runCatching {
+            java.net.ServerSocket(18080, 1, java.net.InetAddress.getByName("127.0.0.1"))
+        }.getOrElse {
+            java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))
+        }
+        val callbackUrl = "http://127.0.0.1:${server.localPort}/authorize"
+
+        val loginUrl = "$TRAE_CONSOLE/authorization?" + listOf(
+            "login_version" to "1",
+            "auth_from" to "solo",
+            "login_channel" to "native_ide",
+            "plugin_version" to TRAE_PLUGIN_VERSION,
+            "auth_type" to "local",
+            "client_id" to TRAE_CLIENT_ID,
+            "redirect" to "0",
+            "login_trace_id" to traceId,
+            "auth_callback_url" to callbackUrl,
+            "machine_id" to machineId,
+            "device_id" to deviceId,
+            "x_device_id" to deviceId,
+            "x_machine_id" to machineId,
+            "x_device_brand" to "PC",
+            "x_device_type" to "PC",
+            "x_os_version" to "1.0",
+            "x_app_version" to TRAE_IDE_VERSION,
+            "x_app_type" to "stable",
+        ).joinToString("&") { (key, value) -> "$key=${urlEncode(value)}" }
+
+        val deadline = System.currentTimeMillis() + TRAE_LOGIN_TIMEOUT_MS
+        return PendingLogin(
+            channel = channel,
+            verificationUri = loginUrl,
+            userCode = null,
+            expiresAtMillis = deadline,
+            poll = {
+                try {
+                    val query = awaitTraeCallback(server, deadline)
+                    val refreshToken = query["refreshToken"].orEmpty()
+                    val userJwt = query["userJwt"]?.let { decodeJsonParam(it) }
+                    val jwtToken = userJwt?.string("Token").orEmpty()
+                    val userInfo = query["userInfo"]?.let { decodeJsonParam(it) }
+                    val uid = userInfo?.string("UserID") ?: userInfo?.string("userId").orEmpty()
+                    val nickname = userInfo?.string("ScreenName") ?: userInfo?.string("screenName")
+
+                    val accessToken: String
+                    var newRefresh: String? = null
+                    if (refreshToken.isNotEmpty()) {
+                        val (status, exchange) = postJsonForStatus(
+                            "$TRAE_OAUTH/cloudide/api/v3/trae/oauth/ExchangeToken",
+                            buildJsonObject {
+                                put("ClientID", JsonPrimitive(TRAE_CLIENT_ID))
+                                put("RefreshToken", JsonPrimitive(refreshToken))
+                                put("ClientSecret", JsonPrimitive("-"))
+                                put("UserID", JsonPrimitive(""))
+                            },
+                            mapOf("User-Agent" to "Trae/0.1.52"),
+                        )
+                        if (status !in 200..299) {
+                            throw FreeLoginException("TRAE 换取凭据失败（HTTP $status）")
+                        }
+                        val result = exchange.objectOrNull("Result") ?: exchange.objectOrNull("result")
+                            ?: throw FreeLoginException("TRAE 换取凭据响应缺少 Result")
+                        accessToken = result.string("Token") ?: result.string("token")
+                            ?: throw FreeLoginException("TRAE 换取凭据响应缺少 Token")
+                        newRefresh = result.string("RefreshToken") ?: result.string("refreshToken")
+                    } else if (jwtToken.isNotEmpty()) {
+                        // No refresh token means the callback used the local
+                        // token branch; the JWT is the credential as-is.
+                        accessToken = jwtToken
+                    } else {
+                        throw FreeLoginException("TRAE 回调未携带 refreshToken 或 userJwt.Token")
+                    }
+
+                    FreeCredential(
+                        accessToken = accessToken,
+                        refreshToken = newRefresh ?: refreshToken.takeIf { it.isNotEmpty() },
+                        accountLabel = nickname ?: uid.takeIf { it.isNotEmpty() },
+                        extra = mapOf(
+                            "uid" to uid,
+                            "machineId" to machineId,
+                            "deviceId" to deviceId,
+                        ),
+                    )
+                } finally {
+                    runCatching { server.close() }
+                }
+            },
+            cancel = { runCatching { server.close() } },
+        )
+    }
+
+    /**
+     * Waits for the TRAE callback and returns its decoded query parameters.
+     *
+     * Answers the browser with a small page so the outcome is visible and the
+     * tab can be closed.
+     */
+    private suspend fun awaitTraeCallback(
+        server: java.net.ServerSocket,
+        deadline: Long,
+    ): Map<String, String> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        while (System.currentTimeMillis() < deadline) {
+            server.soTimeout = 1_000
+            val socket = runCatching { server.accept() }.getOrNull() ?: continue
+            socket.use { client ->
+                val reader = java.io.BufferedReader(
+                    java.io.InputStreamReader(client.getInputStream(), Charsets.ISO_8859_1),
+                )
+                val requestLine = reader.readLine().orEmpty()
+                // Drain the headers so the browser's request is complete.
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    if (line.isEmpty()) break
+                }
+                val target = requestLine.split(' ').getOrNull(1).orEmpty()
+                val query = if ('?' in target) target.substringAfter('?') else ""
+                val params = parseQuery(query)
+                // The vendor page is only satisfied once the callback answers.
+                val body = "<html><body style=\"font-family:sans-serif;padding:40px\">" +
+                    "<h2>TRAE 登录完成</h2><p>可以关闭此页面，回到 provider-go。</p></body></html>"
+                val bytes = body.toByteArray(Charsets.UTF_8)
+                client.getOutputStream().write(
+                    ("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n" +
+                        "Content-Length: ${bytes.size}\r\nConnection: close\r\n\r\n").toByteArray(),
+                )
+                client.getOutputStream().write(bytes)
+                client.getOutputStream().flush()
+                return@withContext params
+            }
+        }
+        throw FreeLoginException("TRAE 登录超时，请重新发起")
+    }
+
+    /** Decodes a double-encoded JSON query parameter (TRAE sends non-ASCII twice). */
+    private fun decodeJsonParam(raw: String): JsonObject? {
+        runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()?.let { return it }
+        val decoded = runCatching { java.net.URLDecoder.decode(raw, Charsets.UTF_8) }.getOrNull()
+            ?: return null
+        return runCatching { json.parseToJsonElement(decoded).jsonObject }.getOrNull()
+    }
+
     private suspend fun postForm(url: String, form: Map<String, String>): JsonObject =
         postFormForStatus(url, form).second
 
@@ -827,6 +988,20 @@ public class FreeLoginClient(
         const val MINIMAX_CLIENT_ID = "mcode-public"
         const val MINIMAX_SCOPE = "agent.default"
         const val MINIMAX_AUDIENCE = "agent-backend"
+
+        // ---- TRAE (字节) ----
+        const val TRAE_CONSOLE = "https://www.trae.cn"
+        const val TRAE_OAUTH = "https://api.trae.com.cn"
+
+        /** Public client id from the vendor's own login page. */
+        const val TRAE_CLIENT_ID = "en1oxy7wnw8j9n"
+
+        /** Lowest IDE version that can reach the newer models. */
+        const val TRAE_IDE_VERSION = "0.1.52"
+        const val TRAE_PLUGIN_VERSION = "2.3.62834"
+
+        /** The console flow's own budget, matching the vendor client. */
+        const val TRAE_LOGIN_TIMEOUT_MS = 600_000L
 
         fun defaultClient() = HttpClient(CIO) {
             expectSuccess = false

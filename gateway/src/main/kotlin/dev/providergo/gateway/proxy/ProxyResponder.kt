@@ -1,5 +1,6 @@
 package dev.providergo.gateway.proxy
 
+import dev.providergo.core.wire.SseLineTransform
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall

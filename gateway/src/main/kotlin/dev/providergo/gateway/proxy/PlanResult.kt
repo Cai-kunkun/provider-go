@@ -63,6 +63,16 @@ public data class AttemptEndpoint(
     /** A vendor client identity the upstream requires in the request body. */
     val identity: dev.providergo.core.freemodel.FreeIdentity =
         dev.providergo.core.freemodel.FreeIdentity.NONE,
+    /**
+     * The vendor routing channel for [FreeWireProtocol.VENDOR_SPECIFIC].
+     *
+     * A vendor endpoint often multiplexes several agents; the model is only
+     * callable on a channel that lists it, so the planner carries the choice.
+     */
+    val vendorFunction: String = "",
+    /** How auth and identity headers are shaped beyond the plain bearer form. */
+    val headerStyle: dev.providergo.core.freemodel.FreeHeaderStyle =
+        dev.providergo.core.freemodel.FreeHeaderStyle.STANDARD,
 ) {
     /** Full chat-completions URL. */
     val chatCompletionsUrl: String
@@ -127,6 +137,8 @@ public object RoutePlanner {
                                 headers = channel.headers,
                                 protocol = channel.protocol,
                                 identity = channel.identity,
+                                vendorFunction = channel.vendorFunction,
+                                headerStyle = channel.headerStyle,
                             ),
                             credentialLabel = "free:${channel.id}",
                             upstreamModel = resolved,

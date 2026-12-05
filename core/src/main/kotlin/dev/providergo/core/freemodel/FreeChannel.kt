@@ -79,6 +79,22 @@ public enum class FreeIdentity {
 }
 
 /**
+ * How a channel authenticates beyond the plain bearer header.
+ *
+ * Some vendors send the same token under several header names and add device
+ * identity headers; others accept a single `Authorization`. Naming the shape
+ * keeps that knowledge on the channel rather than in a vendor branch inside the
+ * engine.
+ */
+public enum class FreeHeaderStyle {
+    /** `Authorization: <prefix> <token>`, plus the channel's static headers. */
+    STANDARD,
+
+    /** TRAE: the token under three names, plus `X-Uid` and device identity. */
+    TRAE,
+}
+
+/**
  * How a channel publishes its model catalog.
  *
  * Every upstream invents its own listing shape, and guessing a generic rule
@@ -165,16 +181,30 @@ public data class FreeChannel(
     public val publicModels: Boolean = false,
     /** A vendor client identity the upstream requires in the body, if any. */
     public val identity: FreeIdentity = FreeIdentity.NONE,
+    /** The vendor routing channel, for [FreeWireProtocol.VENDOR_SPECIFIC]. */
+    public val vendorFunction: String = "",
+    /** How auth and identity headers are shaped. */
+    public val headerStyle: FreeHeaderStyle = FreeHeaderStyle.STANDARD,
+    /**
+     * A fixed catalog, for a channel whose listing needs an endpoint the gateway
+     * does not call.
+     *
+     * TRAE's catalog lives behind a batch RPC that returns one catalog per agent
+     * channel; until that is implemented, the known callable models are compiled
+     * in rather than leaving the channel with no models at all.
+     */
+    public val fixedModels: List<String> = emptyList(),
 ) {
     /**
      * Whether the gateway can carry this channel's traffic.
      *
-     * Both wire shapes are routable: a Messages-native upstream is translated
-     * by the engine, so it does not need a separate code path.
+     * All three wire shapes are routable: Messages and vendor formats are
+     * translated by the engine, so they do not need separate code paths.
      */
     public val routable: Boolean
         get() = protocol == FreeWireProtocol.OPENAI_CHAT ||
-            protocol == FreeWireProtocol.ANTHROPIC_MESSAGES
+            protocol == FreeWireProtocol.ANTHROPIC_MESSAGES ||
+            protocol == FreeWireProtocol.VENDOR_SPECIFIC
 
     /** Full URL used for chat completions. */
     public val chatCompletionsUrl: String
@@ -258,6 +288,14 @@ public data class FreeCredential(
     public val expiresAtMillis: Long = 0L,
     public val accountLabel: String? = null,
     public val deviceId: String? = null,
+    /**
+     * Channel-specific fields that must travel with the credential.
+     *
+     * TRAE, for example, needs a `uid` and two distinct machine identifiers
+     * (`machine_id` and `device_id`), all minted at login and required on every
+     * request. A typed field per vendor would keep growing, so they live here.
+     */
+    public val extra: Map<String, String> = emptyMap(),
 ) {
     /** `true` when [expiresAtMillis] says the token is past its lifetime. */
     public fun isExpired(nowMillis: Long = System.currentTimeMillis()): Boolean =

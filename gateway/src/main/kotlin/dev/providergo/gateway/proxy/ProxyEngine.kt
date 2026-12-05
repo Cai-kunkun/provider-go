@@ -5,6 +5,7 @@ import dev.providergo.core.routing.FailureKind
 import dev.providergo.core.routing.RetryDecision
 import dev.providergo.core.routing.RetryPolicy
 import dev.providergo.core.wire.AnthropicUpstreamAdapter
+import dev.providergo.core.wire.SseLineTransform
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.timeout
 import io.ktor.client.request.HttpRequestBuilder
@@ -24,22 +25,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import org.slf4j.LoggerFactory
-
-/**
- * A stateful translator applied to one SSE stream, line by line.
- *
- * Declared as an interface rather than a lambda pair so the responder can hold
- * exactly one instance per response and call it in order; the translator's
- * state (which content blocks are open, what the stop reason was) is what makes
- * the translation correct.
- */
-public interface SseLineTransform {
-    /** Consumes one raw SSE line and returns the text to write (may be empty). */
-    public fun onLine(line: String): String
-
-    /** Emits the closing events after the last line. */
-    public fun finish(): String
-}
 
 /** An upstream response ready to be relayed to the client. */
 public sealed interface UpstreamResponse {
@@ -221,6 +206,8 @@ public class ProxyEngine(
                 bodyWithModel,
                 identity = identityBuilder(attempt.endpoint.identity),
             )
+            FreeWireProtocol.VENDOR_SPECIFIC -> dev.providergo.core.wire.TraeWire
+                .requestToSolo(bodyWithModel, attempt.endpoint.vendorFunction)
             else -> bodyWithModel
         }
         val bodyText = json.encodeToString(JsonObject.serializer(), outbound)
@@ -258,6 +245,8 @@ public class ProxyEngine(
 
                 if (attempt.endpoint.protocol == FreeWireProtocol.ANTHROPIC_MESSAGES) {
                     relayAnthropic(response, attempt, isStream, secret, relay)
+                } else if (attempt.endpoint.protocol == FreeWireProtocol.VENDOR_SPECIFIC) {
+                    relayVendor(response, attempt, isStream, relay)
                 } else if (isStream && contentType?.match(ContentType.Text.EventStream) == true) {
                     // Stream inside the response scope so chunks are forwarded progressively
                     // and the connection is released once relaying finishes.
@@ -348,6 +337,55 @@ public class ProxyEngine(
     }
 
     /**
+     * Relays a vendor-format upstream answer as OpenAI shape.
+     *
+     * TRAE's SOLO endpoint only streams, so a non-streaming client is served by
+     * accumulating the whole stream into one completion rather than handing SSE
+     * to a client that did not ask for it.
+     */
+    private suspend fun relayVendor(
+        response: io.ktor.client.statement.HttpResponse,
+        attempt: Attempt,
+        isStream: Boolean,
+        relay: suspend (UpstreamResponse) -> Unit,
+    ) {
+        val model = attempt.upstreamModel
+        val contentType = response.contentType()
+        if (contentType?.match(ContentType.Text.EventStream) == true) {
+            if (isStream) {
+                val translator = dev.providergo.core.wire.TraeWire.StreamTranslator(model)
+                relay(
+                    UpstreamResponse.Streaming(
+                        status = response.status.value,
+                        contentType = ContentType.Text.EventStream.toString(),
+                        channel = response.bodyAsChannel(),
+                        transform = translator,
+                    ),
+                )
+            } else {
+                val body = dev.providergo.core.wire.TraeWire.accumulate(response.bodyAsText(), model)
+                relay(
+                    UpstreamResponse.Buffered(
+                        status = response.status.value,
+                        contentType = ContentType.Application.Json.toString(),
+                        body = body.toString(),
+                    ),
+                )
+            }
+        } else {
+            // An unexpected non-SSE answer: relay it untouched so the vendor's
+            // own error text reaches the client.
+            relay(
+                UpstreamResponse.Buffered(
+                    status = response.status.value,
+                    contentType = contentType?.toString(),
+                    body = response.bodyAsText(),
+                ),
+            )
+        }
+    }
+
+    /**
      * Maps a channel's declared identity to the block builder the translator
      * expects.
      *
@@ -391,6 +429,24 @@ public class ProxyEngine(
                 ?.deviceId
                 ?.takeIf { it.isNotBlank() }
                 ?.let { header("X-Device-Mid", it) }
+        }
+        // TRAE carries the same token under three names and identifies the
+        // device; the upstream rejects a request without them, and the
+        // identifiers are minted once at login so the account does not look like
+        // a new machine on every request.
+        if (attempt.endpoint.headerStyle == dev.providergo.core.freemodel.FreeHeaderStyle.TRAE &&
+            attempt.auth is AttemptAuth.Stored
+        ) {
+            val credential = dev.providergo.core.freemodel.parseFreeCredential(
+                credentials(attempt.auth.account).orEmpty(),
+            )
+            header("X-Cloudide-Token", secret)
+            header("X-Ide-Token", secret)
+            credential?.extra?.get("uid")?.takeIf { it.isNotBlank() }?.let { header("X-Uid", it) }
+            credential?.extra?.get("machineId")?.takeIf { it.isNotBlank() }
+                ?.let { header("X-Machine-Id", it) }
+            credential?.extra?.get("deviceId")?.takeIf { it.isNotBlank() }
+                ?.let { header("X-Device-Id", it) }
         }
         val authValue = if (endpoint.authPrefix.isBlank()) secret else "${endpoint.authPrefix} $secret"
         header(endpoint.authHeader, authValue)

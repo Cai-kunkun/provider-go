@@ -240,9 +240,73 @@ public object FreeChannels {
         quotaNote = "Uses your MiniMax Code account's allowance.",
     )
 
+    /**
+     * TRAE (字节跳动 TRAE IDE).
+     *
+     * Login: loopback redirect. The console page calls back to a local server
+     * carrying `refreshToken` / `userInfo` / `userJwt`; the token is then
+     * exchanged for an access token on the OAuth host.
+     *
+     * Inference is **not** OpenAI and not Messages: it is SOLO
+     * (`POST /api/agent/v3/llm_utils_chat`) with a custom SSE event grammar
+     * (`output` / `token_usage` / `done` / `error`). Both directions are
+     * translated by [TraeWire].
+     *
+     * Identity headers (`X-App-Id`, `X-Ide-Version`, `X-Machine-Id`,
+     * `X-Device-Id`) are admission requirements, not decoration: the upstream
+     * decides model availability from the IDE version and rejects a request
+     * without the machine identity.
+     */
+    public val TRAE: FreeChannel = FreeChannel(
+        id = "trae",
+        name = "TRAE",
+        baseUrl = "https://trae-api-cn.mchost.guru",
+        auth = FreeAuth.DEVICE_CODE,
+        protocol = FreeWireProtocol.VENDOR_SPECIFIC,
+        loginStyle = LoginStyle.LOOPBACK_REDIRECT,
+        authPrefix = "Cloud-IDE-JWT",
+        headerStyle = FreeHeaderStyle.TRAE,
+        headers = mapOf(
+            "User-Agent" to "Trae/0.1.52",
+            "X-App-Id" to "6eefa01c-1036-4c7e-9ca5-d891f63bfcd8",
+            "X-App-Version" to "default",
+            "X-Ide-Version" to "0.1.52",
+            "X-Ide-Version-Code" to "20260811",
+            "X-App-Version-Code" to "20260811",
+            "X-Ide-Version-Type" to "stable",
+            "X-Device-Type" to "macos",
+            "X-Device-Brand" to "Apple",
+            "X-OS-Version" to "macOS 15.7.4",
+            "Request-Traffic-Type" to "prod",
+        ),
+        modelsPath = "",
+        chatPath = "/api/agent/v3/llm_utils_chat",
+        modelsStyle = FreeModelsStyle.OPENAI_DATA,
+        vendorFunction = "solo_agent",
+        fixedModels = listOf(
+            "DeepSeek-V4-Flash-Official",
+            "Doubao-Seed-2.1-Pro",
+            "seed-code-pro-0430",
+            "Doubao-Seed-2.1-Turbo",
+            "Doubao-Seed-2.0-Code",
+            "glm-5.2",
+            "glm-5-turbo",
+            "glm-5",
+            "DeepSeek-V4-Pro",
+            "DeepSeek-V4-Flash",
+            "kimi-k3",
+            "kimi-k2.7-code",
+            "kimi-k2.6",
+            "minimax-m3",
+            "qwen-3.7-plus",
+        ),
+        website = "https://www.trae.cn",
+        quotaNote = "Uses your TRAE account's free allowance.",
+    )
+
     /** Every channel, in display order. */
     public val ALL: List<FreeChannel> =
-        listOf(KILO, OPENCODE, CLINE, LOBSTERAI, LOOMY, RACCOON, ZCODE, MINIMAX)
+        listOf(KILO, OPENCODE, CLINE, LOBSTERAI, LOOMY, RACCOON, ZCODE, MINIMAX, TRAE)
 
     /** Looks up a channel by its [FreeChannel.id]. */
     public fun byId(id: String): FreeChannel? = ALL.firstOrNull { it.id == id }

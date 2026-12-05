@@ -23,6 +23,7 @@ import io.ktor.server.netty.Netty
 import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -432,6 +433,112 @@ class AnthropicRouteTest {
         )
         // The device id is mandatory on this lane.
         assertEquals("dev-1", upstream.requests.single().headers["x-device-mid"])
+    }
+
+    @Test
+    fun `a trae channel speaks solo and answers openai chunks`() = withClient { client ->
+        val upstream = MockUpstream()
+        upstream.script(
+            MockUpstream.Scripted.Sse(
+                listOf(
+                    "event: output\ndata: {\"response\":\"He\"}\n\n",
+                    "event: output\ndata: {\"response\":\"llo\"}\n\n",
+                    "event: token_usage\ndata: {\"prompt_tokens\":4,\"completion_tokens\":2}\n\n",
+                    "event: done\ndata: {\"finish_reason\":\"stop\"}\n\n",
+                ),
+            ),
+        )
+        val channel = dev.providergo.core.freemodel.FreeChannels.TRAE.copy(
+            baseUrl = "http://127.0.0.1:${upstream.port}",
+        )
+        val base = startGateway(
+            upstream = upstream,
+            freeChannels = listOf(channel),
+            secrets = mapOf(
+                credentialAccount(channel) to encodeFreeCredential(
+                    FreeCredential(
+                        accessToken = "trae-token",
+                        extra = mapOf("uid" to "u-1", "machineId" to "m-1", "deviceId" to "d-1"),
+                    ),
+                ),
+            ),
+        )
+
+        val text = StringBuilder()
+        client.preparePost("$base/v1/chat/completions") {
+            contentType(ContentType.Application.Json)
+            setBody("""{"model":"TRAE/glm-5.2","stream":true,"messages":[{"role":"user","content":"hi"}]}""")
+        }.execute { response ->
+            assertEquals(HttpStatusCode.OK, response.status)
+            val body = response.bodyAsChannel()
+            val buffer = ByteArray(256)
+            while (true) {
+                val read = body.readAvailable(buffer, 0, buffer.size)
+                if (read == -1) break
+                if (read > 0) text.append(String(buffer, 0, read))
+            }
+        }
+
+        val out = text.toString()
+        assertTrue(out.contains("\"content\":\"He\""), out)
+        assertTrue(out.contains("\"content\":\"llo\""), out)
+        assertTrue(out.contains("data: [DONE]"), out)
+
+        // The upstream must have received a SOLO body, not an OpenAI one.
+        val recorded = upstream.requests.single()
+        val sent = parse(recorded.body)
+        assertEquals("solo_agent", sent["function"]!!.jsonPrimitive.content)
+        assertEquals("glm-5.2", sent["config_name"]!!.jsonPrimitive.content)
+        assertTrue(sent["messages"]!!.jsonArray[0].jsonObject["content"] is JsonArray)
+        // TRAE identifies the client and the machine; without these the request
+        // is rejected.
+        assertEquals("Cloud-IDE-JWT trae-token", recorded.headers["authorization"])
+        assertEquals("trae-token", recorded.headers["x-cloudide-token"])
+        assertEquals("u-1", recorded.headers["x-uid"])
+        assertEquals("m-1", recorded.headers["x-machine-id"])
+        assertEquals("d-1", recorded.headers["x-device-id"])
+        assertEquals(
+            "6eefa01c-1036-4c7e-9ca5-d891f63bfcd8",
+            recorded.headers["x-app-id"],
+        )
+    }
+
+    @Test
+    fun `a trae non-streaming client gets one completion rather than sse`() = withClient { client ->
+        val upstream = MockUpstream()
+        upstream.script(
+            MockUpstream.Scripted.Sse(
+                listOf(
+                    "event: output\ndata: {\"response\":\"folded\"}\n\n",
+                    "event: done\ndata: {\"finish_reason\":\"stop\"}\n\n",
+                ),
+            ),
+        )
+        val channel = dev.providergo.core.freemodel.FreeChannels.TRAE.copy(
+            baseUrl = "http://127.0.0.1:${upstream.port}",
+        )
+        val base = startGateway(
+            upstream = upstream,
+            freeChannels = listOf(channel),
+            secrets = mapOf(
+                credentialAccount(channel) to encodeFreeCredential(
+                    FreeCredential(accessToken = "t", extra = mapOf("uid" to "u")),
+                ),
+            ),
+        )
+        val response = client.post("$base/v1/chat/completions") {
+            contentType(ContentType.Application.Json)
+            setBody("""{"model":"TRAE/glm-5.2","messages":[{"role":"user","content":"hi"}]}""")
+        }
+        assertEquals(HttpStatusCode.OK, response.status)
+        val body = parse(response.bodyAsText())
+        // SOLO only streams, so the gateway folds it for a non-streaming client.
+        assertEquals("chat.completion", body["object"]!!.jsonPrimitive.content)
+        assertEquals(
+            "folded",
+            body["choices"]!!.jsonArray[0].jsonObject["message"]!!.jsonObject["content"]!!
+                .jsonPrimitive.content,
+        )
     }
 
     // ---- helpers ----
