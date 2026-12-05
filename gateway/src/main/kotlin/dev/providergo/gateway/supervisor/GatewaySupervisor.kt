@@ -107,9 +107,12 @@ public class GatewaySupervisor(
                 // exits, a pipe would close, the child would get SIGPIPE on its next
                 // log write and die. A file keeps the gateway fully detached.
                 .redirectOutput(ProcessBuilder.Redirect.appendTo(logFile))
-                .redirectInput(ProcessBuilder.Redirect.from(File("/dev/null")))
+                // PIPE + immediate close gives the child EOF on stdin without a
+                // POSIX-only /dev/null path. (Redirect.DISCARD is output-only.)
+                .redirectInput(ProcessBuilder.Redirect.PIPE)
             workingDirectory?.let(builder::directory)
             val spawned = builder.start()
+            runCatching { spawned.outputStream.close() }
 
             process = spawned
 
