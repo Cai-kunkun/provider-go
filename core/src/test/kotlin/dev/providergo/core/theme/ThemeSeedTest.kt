@@ -30,6 +30,19 @@ class ThemeSeedTest {
     }
 
     @Test
+    fun `the seed hue is what the accent becomes`() {
+        // The point of a seed picker is that the chosen colour is the colour you
+        // see. Expressive maps primary to `seed + 240`, which would turn a green
+        // seed into a red UI, so this guards against regressing to it.
+        val green = 0xFF2E7D32.toInt()
+        val colors = SeedColors.from(green, dark = false)
+        val seedHue = Hct.fromInt(green).hue
+        val primaryHue = Hct.fromInt(colors.primary).hue
+        val delta = kotlin.math.abs(seedHue - primaryHue).let { if (it > 180) 360 - it else it }
+        assertTrue(delta < 15.0, "seed hue $seedHue vs primary hue $primaryHue")
+    }
+
+    @Test
     fun `light and dark are not the same scheme`() {
         val light = SeedColors.from(seed, dark = false)
         val dark = SeedColors.from(seed, dark = true)

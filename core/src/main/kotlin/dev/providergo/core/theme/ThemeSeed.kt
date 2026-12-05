@@ -22,27 +22,16 @@ public object ThemeSeed {
 
     /** The five tonal palettes a scheme needs. */
     public class Scheme(private val source: Hct) {
-        private val primary = Palette(
-            ColorMath.sanitizeDegreesDouble(source.hue + 240), 40.0,
-        )
-        private val secondary = Palette(
-            rotatedHue(
-                source.hue,
-                doubleArrayOf(0.0, 21.0, 51.0, 121.0, 151.0, 191.0, 271.0, 321.0, 360.0),
-                doubleArrayOf(45.0, 95.0, 45.0, 20.0, 45.0, 90.0, 45.0, 45.0, 45.0),
-            ),
-            24.0,
-        )
-        private val tertiary = Palette(
-            rotatedHue(
-                source.hue,
-                doubleArrayOf(0.0, 21.0, 51.0, 121.0, 151.0, 191.0, 271.0, 321.0, 360.0),
-                doubleArrayOf(120.0, 120.0, 20.0, 45.0, 20.0, 15.0, 20.0, 120.0, 120.0),
-            ),
-            32.0,
-        )
-        private val neutral = Palette(ColorMath.sanitizeDegreesDouble(source.hue + 15), 8.0)
-        private val neutralVariant = Palette(ColorMath.sanitizeDegreesDouble(source.hue + 15), 12.0)
+        // Tonal Spot, not the Expressive variant: Expressive maps primary to
+        // `source + 240°`, so picking green yields a red UI. That is correct per
+        // the spec, but it breaks the one promise a seed picker makes — whatever
+        // colour you choose is the colour you get. Tonal Spot keeps primary on
+        // the seed hue and derives the neighbours from it.
+        private val primary = Palette(source.hue, 36.0)
+        private val secondary = Palette(source.hue, 16.0)
+        private val tertiary = Palette(ColorMath.sanitizeDegreesDouble(source.hue + 60), 24.0)
+        private val neutral = Palette(source.hue, 6.0)
+        private val neutralVariant = Palette(source.hue, 8.0)
         private val error = Palette(25.0, 84.0)
 
         /** The ARGB of a seed's key colour, for display in a picker. */
@@ -64,19 +53,6 @@ public object ThemeSeed {
      */
     public fun scheme(seedArgb: Int, dark: Boolean): Scheme = Scheme(Hct.fromInt(seedArgb))
 
-    /** The piecewise hue rotation used by the expressive variant. */
-    private fun rotatedHue(hue: Double, breakpoints: DoubleArray, rotations: DoubleArray): Double {
-        val size = minOf(breakpoints.size - 1, rotations.size)
-        var rotation = 0.0
-        for (index in 0 until size) {
-            if (hue >= breakpoints[index] && hue < breakpoints[index + 1]) {
-                rotation = rotations[index]
-                break
-            }
-        }
-        if (size <= 0) rotation = 0.0
-        return ColorMath.sanitizeDegreesDouble(hue + rotation)
-    }
 }
 
 /** Every ARGB value a Material 3 `ColorScheme` needs, derived from a seed. */
