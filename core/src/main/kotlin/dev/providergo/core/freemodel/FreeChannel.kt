@@ -62,6 +62,23 @@ public enum class FreeWireProtocol {
 }
 
 /**
+ * A vendor client identity a channel requires in the request body.
+ *
+ * This is separate from [FreeWireProtocol] on purpose. Protocol translation is
+ * legitimate shape conversion; an identity block exists to satisfy the vendor's
+ * own client check, and tripping that check has account consequences. Keeping it
+ * a named, opt-in value makes the choice visible instead of smuggling it into
+ * every channel.
+ */
+public enum class FreeIdentity {
+    /** No identity block; the caller's system prompt is sent as-is. */
+    NONE,
+
+    /** ZCode's official identity block, without which inference returns code 3012. */
+    ZCODE,
+}
+
+/**
  * How a channel publishes its model catalog.
  *
  * Every upstream invents its own listing shape, and guessing a generic rule
@@ -146,6 +163,8 @@ public data class FreeChannel(
      * empty. Inference still needs the credential.
      */
     public val publicModels: Boolean = false,
+    /** A vendor client identity the upstream requires in the body, if any. */
+    public val identity: FreeIdentity = FreeIdentity.NONE,
 ) {
     /**
      * Whether the gateway can carry this channel's traffic.

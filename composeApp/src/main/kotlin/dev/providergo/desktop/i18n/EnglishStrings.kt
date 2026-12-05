@@ -231,6 +231,7 @@ internal object EnglishStrings : Strings {
     override val freeLoginStep1 = "Open the page below and approve access:"
     override val freeLoginCode = "If asked, enter this code: {code}"
     override val freeLoginReopen = "Open the page again"
+    override val freeLoginExpiresIn = "Complete this within {minutes} minutes; the flow expires and must be restarted."
 
     override val validationRequired = "This field is required"
 }

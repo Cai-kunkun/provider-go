@@ -626,8 +626,17 @@ public object AnthropicUpstreamAdapter {
      * Anthropic requires `max_tokens`, so [defaultMaxTokens] is used when the
      * client did not set one. A missing value would be rejected with 400 before
      * the model is ever reached.
+     *
+     * @param identity a builder for vendor-required identity blocks. It receives
+     *   the caller's own system prompt and the upstream model id, and returns
+     *   the blocks that must prefix `system`. `null` keeps the plain string form
+     *   that a standard Messages upstream expects.
      */
-    public fun requestToAnthropic(body: JsonObject, defaultMaxTokens: Int = 8192): JsonObject {
+    public fun requestToAnthropic(
+        body: JsonObject,
+        defaultMaxTokens: Int = 8192,
+        identity: ((callerSystem: String, model: String) -> List<String>)? = null,
+    ): JsonObject {
         val system = StringBuilder()
         val messages = mutableListOf<JsonElement>()
 
@@ -648,7 +657,27 @@ public object AnthropicUpstreamAdapter {
         }
 
         return buildJsonObject {
-            if (system.isNotEmpty()) put("system", system.toString())
+            if (identity != null) {
+                // Vendor-checked upstreams look at the structure of `system` as a
+                // block array, so a plain string would be rejected regardless of
+                // its text. The caller prompt goes last.
+                val model = body.str("model").orEmpty()
+                put(
+                    "system",
+                    buildJsonArray {
+                        identity(system.toString(), model).forEach { text ->
+                            add(
+                                obj {
+                                    put("type", "text")
+                                    put("text", text)
+                                },
+                            )
+                        }
+                    },
+                )
+            } else if (system.isNotEmpty()) {
+                put("system", system.toString())
+            }
             put("messages", JsonArray(messages))
             body.str("model")?.let { put("model", it) }
             put("max_tokens", body.int("max_tokens") ?: defaultMaxTokens)

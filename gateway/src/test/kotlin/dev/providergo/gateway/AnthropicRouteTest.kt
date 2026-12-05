@@ -378,6 +378,62 @@ class AnthropicRouteTest {
         assertEquals("echo", body["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content)
     }
 
+    @Test
+    fun `a zcode channel sends the official identity block`() = withClient { client ->
+        val upstream = MockUpstream()
+        upstream.script(
+            MockUpstream.Scripted.Json(
+                200,
+                """{"type":"message","role":"assistant",
+                    "content":[{"type":"text","text":"ok"}],
+                    "stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}""",
+            ),
+        )
+        // ZCode's inference lane answers 405 `code 3012` unless the body carries
+        // the vendor identity block, so the wiring from the channel definition
+        // through the planner to the translator is what makes it reachable.
+        val channel = FreeChannel(
+            id = "zcode",
+            name = "ZCode",
+            baseUrl = "http://127.0.0.1:${upstream.port}",
+            auth = FreeAuth.DEVICE_CODE,
+            protocol = FreeWireProtocol.ANTHROPIC_MESSAGES,
+            chatPath = "/anthropic/v1/messages",
+            identity = dev.providergo.core.freemodel.FreeIdentity.ZCODE,
+        )
+        val base = startGateway(
+            upstream = upstream,
+            freeChannels = listOf(channel),
+            secrets = mapOf(
+                credentialAccount(channel) to encodeFreeCredential(
+                    FreeCredential(accessToken = "jwt", deviceId = "dev-1"),
+                ),
+            ),
+        )
+        client.post("$base/v1/chat/completions") {
+            contentType(ContentType.Application.Json)
+            setBody(
+                """{"model":"ZCode/GLM-5.3","messages":[
+                    {"role":"system","content":"caller rules"},
+                    {"role":"user","content":"hi"}]}""",
+            )
+        }
+
+        val sent = parse(upstream.requests.single().body)
+        val system = sent["system"]!!.jsonArray
+        assertEquals(
+            dev.providergo.core.freemodel.ZcodeIdentity.CLI_PREFIX,
+            system[0].jsonObject["text"]!!.jsonPrimitive.content,
+        )
+        // The caller's own prompt is appended last, after the identity and env.
+        assertEquals(
+            "caller rules",
+            system.last().jsonObject["text"]!!.jsonPrimitive.content,
+        )
+        // The device id is mandatory on this lane.
+        assertEquals("dev-1", upstream.requests.single().headers["x-device-mid"])
+    }
+
     // ---- helpers ----
 
     /** Starts the gateway with one ordinary OpenAI provider at the mock. */

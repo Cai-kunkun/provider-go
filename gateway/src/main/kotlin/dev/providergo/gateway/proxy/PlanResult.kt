@@ -60,6 +60,9 @@ public data class AttemptEndpoint(
      * Messages is still reachable through the same OpenAI front door.
      */
     val protocol: FreeWireProtocol = FreeWireProtocol.OPENAI_CHAT,
+    /** A vendor client identity the upstream requires in the request body. */
+    val identity: dev.providergo.core.freemodel.FreeIdentity =
+        dev.providergo.core.freemodel.FreeIdentity.NONE,
 ) {
     /** Full chat-completions URL. */
     val chatCompletionsUrl: String
@@ -123,6 +126,7 @@ public object RoutePlanner {
                                 authPrefix = channel.authPrefix,
                                 headers = channel.headers,
                                 protocol = channel.protocol,
+                                identity = channel.identity,
                             ),
                             credentialLabel = "free:${channel.id}",
                             upstreamModel = resolved,

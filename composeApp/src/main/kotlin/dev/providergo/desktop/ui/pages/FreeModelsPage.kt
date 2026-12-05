@@ -381,6 +381,11 @@ private fun DeviceLoginDialog(
                 }
 
                 pending?.let { started ->
+                    // Several vendor flows expire in minutes (ZCode's is five),
+                    // and a late authorization fails at the vendor's callback
+                    // with an opaque error. Showing the remaining time turns that
+                    // into a recoverable situation.
+                    ExpiryHint(started.expiresAtMillis)
                     if (started.isQrCode) {
                         Text(s.freeLoginScanQr, style = MaterialTheme.typography.bodySmall)
                         QrImage(
@@ -423,8 +428,36 @@ private fun DeviceLoginDialog(
     )
 }
 
-/** Lets the user paste a token directly, for a channel whose flow is unavailable. */
+/**
+ * A live countdown for a login flow's deadline.
+ *
+ * Vendor flows carry a short server-side TTL, so an authorization finished late
+ * fails at the vendor's callback with an error the app cannot interpret. The
+ * countdown makes the deadline visible before that happens.
+ */
 @Composable
+private fun ExpiryHint(expiresAtMillis: Long) {
+    val s = strings
+    var remainingMillis by remember(expiresAtMillis) {
+        mutableStateOf(expiresAtMillis - System.currentTimeMillis())
+    }
+    androidx.compose.runtime.LaunchedEffect(expiresAtMillis) {
+        while (remainingMillis > 0) {
+            kotlinx.coroutines.delay(1_000)
+            remainingMillis = expiresAtMillis - System.currentTimeMillis()
+        }
+    }
+    if (remainingMillis > 0) {
+        val minutes = ((remainingMillis + 59_999) / 60_000).toInt()
+        Text(
+            format(s.freeLoginExpiresIn, "minutes" to minutes.toString()),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/** Lets the user paste a token directly, for a channel whose flow is unavailable. */@Composable
 private fun ManualTokenDialog(
     channel: FreeChannel,
     onSave: (String) -> Unit,

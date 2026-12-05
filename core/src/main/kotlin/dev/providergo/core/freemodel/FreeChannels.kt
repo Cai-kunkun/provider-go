@@ -204,6 +204,7 @@ public object FreeChannels {
         chatPath = "/api/v1/zcode-plan/anthropic/v1/messages",
         modelsStyle = FreeModelsStyle.ZCODE_CONFIGS,
         publicModels = true,
+        identity = FreeIdentity.ZCODE,
         website = "https://zcode.z.ai",
         quotaNote = "Uses your ZCode account's free token allowance. Device id is generated locally.",
     )

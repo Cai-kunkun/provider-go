@@ -49,7 +49,11 @@ public class StoreSnapshotProvider(
          *
          * A channel is enabled unless a stored row says otherwise, so a fresh
          * install has the keyless channels working with no setup. A device-code
-         * channel is included only once it has a credential.
+         * channel is included only once it has a credential — except when its
+         * catalog is public, because then its models are worth showing before
+         * login. Using such a channel to chat still fails at the engine with a
+         * clear "no stored credential" message rather than silently pretending
+         * to work.
          */
         fun activeFreeChannels(
             flags: Map<String, Boolean>,
@@ -58,7 +62,7 @@ public class StoreSnapshotProvider(
             if (flags[channel.id] == false) return@filter false
             when (channel.auth) {
                 FreeAuth.NONE, FreeAuth.STATIC_TOKEN -> true
-                FreeAuth.DEVICE_CODE -> signedIn(channel)
+                FreeAuth.DEVICE_CODE -> signedIn(channel) || channel.publicModels
             }
         }
     }

@@ -217,7 +217,10 @@ public class ProxyEngine(
         // conversion happens here rather than in the planner so every route
         // (chat completions and the Anthropic front door) gets it for free.
         val outbound = when (attempt.endpoint.protocol) {
-            FreeWireProtocol.ANTHROPIC_MESSAGES -> AnthropicUpstreamAdapter.requestToAnthropic(bodyWithModel)
+            FreeWireProtocol.ANTHROPIC_MESSAGES -> AnthropicUpstreamAdapter.requestToAnthropic(
+                bodyWithModel,
+                identity = identityBuilder(attempt.endpoint.identity),
+            )
             else -> bodyWithModel
         }
         val bodyText = json.encodeToString(JsonObject.serializer(), outbound)
@@ -342,6 +345,26 @@ public class ProxyEngine(
                 ),
             )
         }
+    }
+
+    /**
+     * Maps a channel's declared identity to the block builder the translator
+     * expects.
+     *
+     * Returning `null` for [FreeIdentity.NONE] keeps the plain `system` string;
+     * a vendor-checked channel gets the block array its admission check reads.
+     */
+    private fun identityBuilder(
+        identity: dev.providergo.core.freemodel.FreeIdentity,
+    ): ((String, String) -> List<String>)? = when (identity) {
+        dev.providergo.core.freemodel.FreeIdentity.NONE -> null
+        dev.providergo.core.freemodel.FreeIdentity.ZCODE ->
+            { callerSystem, model ->
+                dev.providergo.core.freemodel.ZcodeIdentity.systemBlocks(
+                    callerSystem.takeIf { it.isNotBlank() },
+                    model,
+                )
+            }
     }
 
     private fun HttpRequestBuilder.applyUpstreamHeaders(attempt: Attempt, secret: String) {

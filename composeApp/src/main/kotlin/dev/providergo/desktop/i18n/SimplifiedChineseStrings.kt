@@ -227,6 +227,7 @@ internal object SimplifiedChineseStrings : Strings {
     override val freeLoginStep1 = "打开下面的页面并同意授权："
     override val freeLoginCode = "如被要求，请输入此验证码：{code}"
     override val freeLoginReopen = "重新打开页面"
+    override val freeLoginExpiresIn = "请在 {minutes} 分钟内完成，超时需要重新发起。"
 
     override val validationRequired = "此字段为必填"
 }

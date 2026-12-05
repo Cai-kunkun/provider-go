@@ -497,7 +497,14 @@ public class FreeLoginClient(
             ?: throw FreeLoginException("ZCode 授权初始化响应缺少合法的 authorize_url")
         // The vendor validates that the interval is at least 1 second.
         val intervalMillis = ((data.long("poll_interval_sec") ?: 2L).takeIf { it >= 1L } ?: 2L) * 1000
-        val deadline = System.currentTimeMillis() + ZCODE_LOGIN_TIMEOUT_MS
+        // Prefer the server's own deadline: it is what the callback enforces, so
+        // polling past it only produces an opaque failure. `expires_at` is Unix
+        // seconds; fall back to the local budget when it is absent or absurd.
+        val serverDeadline = data.long("expires_at")
+            ?.takeIf { it > 0L }
+            ?.times(1000)
+            ?.takeIf { it > System.currentTimeMillis() }
+        val deadline = serverDeadline ?: (System.currentTimeMillis() + ZCODE_LOGIN_TIMEOUT_MS)
 
         return PendingLogin(
             channel = channel,

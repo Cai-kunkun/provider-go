@@ -71,6 +71,8 @@ internal interface Strings {
     val freeLoginCodeSent: String
     val freeLoginCode: String
     val freeLoginReopen: String
+    /** Shown with the remaining minutes; the vendor flow expires quickly. */
+    val freeLoginExpiresIn: String
 
     // Overview
     val overviewTitle: String

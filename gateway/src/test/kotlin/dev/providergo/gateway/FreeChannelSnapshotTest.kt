@@ -67,11 +67,22 @@ class FreeChannelSnapshotTest {
     }
 
     @Test
+    fun `a channel with a public catalog is listed before login`() {
+        // ZCode publishes its models on an unauthenticated endpoint, so hiding
+        // the channel until sign-in would make a working channel look empty.
+        // Chatting with it still fails at the engine, which is the honest
+        // outcome.
+        val ids = snapshotWith(InMemoryCredentialStore()).snapshot().freeChannels.map { it.id }
+        assertTrue(FreeChannels.ZCODE.id in ids, "ZCode's catalog is public")
+        assertFalse(FreeChannels.MINIMAX.id in ids, "MiniMax's catalog needs the login")
+    }
+
+    @Test
     fun `every compiled channel has a routable protocol`() {
-        // The proxy only speaks OpenAI chat; a channel with another wire shape
-        // would be listed but never answer, so the contract is asserted here.
+        // The proxy speaks OpenAI chat and translates Anthropic Messages; a
+        // channel with any other wire shape would be listed but never answer.
         FreeChannels.ALL.forEach { channel ->
-            assertEquals(true, channel.routable, "${channel.id} must use OpenAI chat")
+            assertEquals(true, channel.routable, "${channel.id} must use a supported protocol")
             assertTrue(channel.baseUrl.startsWith("https://"))
             if (channel.auth == FreeAuth.NONE) {
                 assertEquals(null, channel.staticToken, "${channel.id} is keyless")

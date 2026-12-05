@@ -365,6 +365,37 @@ class AnthropicWireTest {
     }
 
     @Test
+    fun `an identity builder turns system into a block array`() {
+        val body = parse(
+            """{"model":"GLM-5.3","max_tokens":8,
+                "messages":[{"role":"system","content":"be brief"},
+                            {"role":"user","content":"hi"}]}""",
+        )
+        val anthropic = AnthropicUpstreamAdapter.requestToAnthropic(
+            body,
+            identity = { caller, model -> listOf("IDENTITY", "ENV:$model", caller) },
+        )
+        val system = anthropic["system"]!!.jsonArray
+        // A vendor admission check reads the block structure, so it must be an
+        // array of text blocks, not a string.
+        assertEquals(3, system.size)
+        assertEquals("IDENTITY", system[0].jsonObject.text("text"))
+        assertEquals("ENV:GLM-5.3", system[1].jsonObject.text("text"))
+        assertEquals("be brief", system[2].jsonObject.text("text"))
+        assertEquals("text", system[0].jsonObject.text("type"))
+    }
+
+    @Test
+    fun `without an identity the system stays a plain string`() {
+        val body = parse(
+            """{"messages":[{"role":"system","content":"be brief"},
+                            {"role":"user","content":"hi"}]}""",
+        )
+        val anthropic = AnthropicUpstreamAdapter.requestToAnthropic(body)
+        assertEquals("be brief", anthropic.text("system"))
+    }
+
+    @Test
     fun `anthropic requires max_tokens so a default is supplied`() {
         val body = parse("""{"messages":[{"role":"user","content":"hi"}]}""")
         val anthropic = AnthropicUpstreamAdapter.requestToAnthropic(body, defaultMaxTokens = 4096)
