@@ -216,6 +216,26 @@ class AnthropicWireTest {
     }
 
     @Test
+    fun `a reasoning-only answer is not lost`() {
+        // OpenRouter-style gateways (Kilo among them) send `reasoning`, not
+        // `reasoning_content`. A small free model answering straight into
+        // `max_tokens` produces a reasoning-only body, so dropping the field
+        // would make the whole answer look empty.
+        val upstream = parse(
+            """
+            {"choices":[{"message":{"role":"assistant","content":null,
+              "reasoning":"We need to count from 1 to 3."},
+              "finish_reason":"length"}]}
+            """.trimIndent(),
+        )
+        val anthropic = AnthropicClientAdapter.responseToAnthropic(upstream, "m")
+        val blocks = anthropic["content"]!!.jsonArray
+        assertEquals("thinking", blocks[0].jsonObject.text("type"))
+        assertEquals("We need to count from 1 to 3.", blocks[0].jsonObject.text("thinking"))
+        assertEquals("max_tokens", anthropic.text("stop_reason"))
+    }
+
+    @Test
     fun `an empty answer still yields one text block`() {
         val upstream = parse("""{"choices":[{"message":{"role":"assistant","content":""}}]}""")
         val anthropic = AnthropicClientAdapter.responseToAnthropic(upstream, "m")
@@ -314,8 +334,7 @@ class AnthropicWireTest {
     }
 
     @Test
-    fun `anthropic thinking deltas become reasoning_content`() {
-        val translator = AnthropicUpstreamAdapter.StreamTranslator("m")
+    fun `anthropic thinking deltas become reasoning_content`() {        val translator = AnthropicUpstreamAdapter.StreamTranslator("m")
         val out = StringBuilder()
         listOf(
             """data: {"type":"message_start","message":{"usage":{"input_tokens":1}}}""",

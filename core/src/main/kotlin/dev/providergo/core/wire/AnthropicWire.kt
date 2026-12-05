@@ -91,7 +91,7 @@ public object AnthropicClientAdapter {
         val message = choice?.let { runCatching { it["message"]?.jsonObject }.getOrNull() }
 
         val blocks = mutableListOf<JsonElement>()
-        message?.str("reasoning_content")?.takeIf { it.isNotEmpty() }?.let { thinking ->
+        message?.reasoningText()?.let { thinking ->
             blocks += obj {
                 put("type", "thinking")
                 put("thinking", thinking)
@@ -220,7 +220,7 @@ public object AnthropicClientAdapter {
             }
             val delta = choice?.let { runCatching { it["delta"]?.jsonObject }.getOrNull() }
 
-            delta?.str("reasoning_content")?.takeIf { it.isNotEmpty() }?.let { thinking ->
+            delta?.reasoningText()?.let { thinking ->
                 if (thinkingIndex == null) {
                     textIndex?.let { out.append(blockStop(it)); textIndex = null }
                     val index = nextIndex++
@@ -1152,6 +1152,19 @@ private fun JsonObjectBuilder.put(key: String, value: Boolean?) {
 
 private fun JsonObject.str(key: String): String? =
     (this[key] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.contentOrNull
+
+/**
+ * Reads the reasoning text from an OpenAI-shaped message or delta.
+ *
+ * The field name is not standardised in practice: OpenRouter-style gateways
+ * (including Kilo, which fronts several vendors) send `reasoning`, while
+ * DeepSeek-style gateways send `reasoning_content`. A reasoning-only answer is
+ * common on small free models — they hit `max_tokens` mid-thought — so missing
+ * this field makes the whole answer look empty.
+ */
+private fun JsonObject.reasoningText(): String? =
+    str("reasoning_content")?.takeIf { it.isNotEmpty() }
+        ?: str("reasoning")?.takeIf { it.isNotEmpty() }
 
 private fun JsonObject.int(key: String): Int? =
     (this[key] as? JsonPrimitive)?.intOrNull
