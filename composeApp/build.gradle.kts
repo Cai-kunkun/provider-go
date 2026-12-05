@@ -36,7 +36,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)
             packageName = "provider-go"
-            packageVersion = "0.1.1"
+            packageVersion = "0.1.2"
             description = "Manage AI API providers and expose a unified local API gateway."
             vendor = "provider-go"
 
@@ -81,6 +81,9 @@ compose.desktop {
  */
 val syncRuntimeClasspath by tasks.registering(Sync::class) {
     dependsOn(tasks.named("jar"))
+    // The module's own jar is not part of runtimeClasspath when it resolves from
+    // a project dependency graph, so add it explicitly.
+    from(tasks.named("jar"))
     from(configurations.getByName("runtimeClasspath"))
     into(layout.buildDirectory.dir("dist-libs"))
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
