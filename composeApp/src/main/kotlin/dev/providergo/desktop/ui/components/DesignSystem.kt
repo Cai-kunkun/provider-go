@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -150,7 +151,13 @@ internal fun StatusPill(text: String, tone: PillTone, modifier: Modifier = Modif
         PillTone.ERROR -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
         PillTone.NEUTRAL -> MaterialTheme.colorScheme.surfaceContainerHighest to MaterialTheme.colorScheme.onSurfaceVariant
     }
-    Surface(color = bg, shape = CircleShape, modifier = modifier.width(androidx.compose.foundation.layout.IntrinsicSize.Min).height(androidx.compose.foundation.layout.IntrinsicSize.Min)) {
+    Surface(
+        color = bg,
+        shape = CircleShape,
+        // A pill must size to its content; inside a Column it would otherwise
+        // stretch, and `IntrinsicSize.Min` would squeeze it to one character.
+        modifier = modifier.wrapContentWidth(Alignment.Start),
+    ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.padding(horizontal = Spacing.Small, vertical = Spacing.ExtraSmall),
