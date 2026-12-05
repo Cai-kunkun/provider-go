@@ -199,11 +199,24 @@ internal interface Strings {
     val gatewayAdopted: String
     val gatewayFailedPrefix: String
     val gatewayBaseUrl: String
-    val gatewayOpenAiUrl: String
     val start: String
     val stop: String
     val restart: String
     val listenAddress: String
+    // Endpoints
+    /** Section title listing every callable route. */
+    val endpointsTitle: String
+    val endpointsSubtitle: String
+    val endpointHealth: String
+    val endpointChatCompletions: String
+    val endpointModels: String
+    val endpointAnthropicMessages: String
+    /** Explains that an Anthropic SDK must point its base_url here. */
+    val endpointAnthropicHint: String
+    val endpointCopy: String
+    val endpointCopied: String
+    /** Shown when the gateway is bound beyond loopback. */
+    val endpointsAuthRequired: String
     val fieldHost: String
     val fieldHostHint: String
     val fieldPort: String
