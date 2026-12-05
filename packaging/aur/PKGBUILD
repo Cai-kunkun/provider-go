@@ -1,0 +1,63 @@
+# Maintainer: provider-go contributors <https://github.com/Cai-kunkun/provider-go>
+pkgname=provider-go
+pkgver=0.1.2
+pkgrel=1
+pkgdesc="Manage OpenAI-compatible AI providers and run a local Chat Completions gateway"
+arch=('any')
+url="https://github.com/Cai-kunkun/provider-go"
+license=('Apache-2.0')
+depends=('jre-openjdk' 'bash')
+makedepends=('jdk-openjdk')
+options=('!strip')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('8fe9c8570fdd2767c8a684a90872665d554d98bfcb367f598feedfad95a9fab2')
+
+build() {
+  cd "$pkgname-$pkgver"
+  export JAVA_HOME="${JAVA_HOME:-/usr/lib/jvm/default}"
+  ./gradlew --no-daemon -Dorg.gradle.jvmargs="-Xmx2g" :composeApp:distLibs
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+
+  # Plain jars, run with the system JRE. This avoids the jpackage launcher, whose
+  # native wrapper terminates the JVM uncleanly on exit.
+  install -d "$pkgdir/usr/lib/provider-go"
+  install -Dm644 composeApp/build/dist-libs/*.jar "$pkgdir/usr/lib/provider-go/"
+
+  install -d "$pkgdir/usr/bin"
+  cat > "$pkgdir/usr/bin/provider-go" <<'WRAPPER'
+#!/usr/bin/env bash
+set -euo pipefail
+
+JAVA_BIN="${PROVIDER_GO_JAVA:-java}"
+LIBDIR="/usr/lib/provider-go"
+
+CP=""
+for jar in "$LIBDIR"/*.jar; do
+  [ -e "$jar" ] || continue
+  CP="${CP:+$CP:}$jar"
+done
+
+exec "$JAVA_BIN" \
+  -Dcompose.application.configure.swing.globals=true \
+  -cp "$CP" \
+  dev.providergo.desktop.MainKt "$@"
+WRAPPER
+  chmod 755 "$pkgdir/usr/bin/provider-go"
+
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/provider-go/LICENSE"
+  install -Dm644 NOTICE "$pkgdir/usr/share/licenses/provider-go/NOTICE"
+
+  install -d "$pkgdir/usr/share/applications"
+  cat > "$pkgdir/usr/share/applications/provider-go.desktop" <<'DESK'
+[Desktop Entry]
+Type=Application
+Name=provider-go
+Comment=Manage AI providers and run a local gateway
+Exec=provider-go
+Terminal=false
+Categories=Development;Utility;
+DESK
+}
