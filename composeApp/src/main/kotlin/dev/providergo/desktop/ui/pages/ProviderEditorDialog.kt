@@ -33,7 +33,7 @@ import dev.providergo.desktop.i18n.strings
 internal fun ProviderEditorDialog(
     existing: Provider?,
     onDismiss: () -> Unit,
-    onSave: (Provider) -> Unit,
+    onSave: (Provider, String) -> Unit,
 ) {
     val s = strings
     var name by remember { mutableStateOf(existing?.name.orEmpty()) }
@@ -44,6 +44,7 @@ internal fun ProviderEditorDialog(
     }
     var enabled by remember { mutableStateOf(existing?.enabled ?: true) }
     var error by remember { mutableStateOf<String?>(null) }
+    var keySecret by remember { mutableStateOf("") }
 
     val candidate = Provider(
         id = existing?.id ?: UUID.randomUUID().toString(),
@@ -93,6 +94,13 @@ internal fun ProviderEditorDialog(
                     androidx.compose.foundation.layout.Spacer(Modifier.width(Spacing.Small))
                     Text(s.fieldEnabled, style = MaterialTheme.typography.bodyMedium)
                 }
+                androidx.compose.material3.HorizontalDivider()
+                LabeledField(
+                    s.apiKeyField,
+                    keySecret,
+                    { keySecret = it },
+                    supportingText = s.apiKeyFieldHint,
+                )
                 if (problems.isNotEmpty()) {
                     Text(
                         problems.joinToString("\n"),
@@ -109,7 +117,7 @@ internal fun ProviderEditorDialog(
             Button(
                 enabled = problems.isEmpty(),
                 onClick = {
-                    runCatching { onSave(candidate) }.onFailure { error = it.message }
+                    runCatching { onSave(candidate, keySecret) }.onFailure { error = it.message }
                 },
             ) { Text(s.save) }
         },

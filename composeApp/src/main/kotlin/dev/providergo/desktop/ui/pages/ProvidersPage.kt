@@ -85,9 +85,27 @@ internal fun ProvidersPage(state: AppState, scope: CoroutineScope) {
         ProviderEditorDialog(
             existing = editing,
             onDismiss = { creating = false; editing = null },
-            onSave = { provider ->
+            onSave = { provider, apiKey ->
                 scope.launch {
-                    runCatching { state.saveProvider(provider) }
+                    runCatching {
+                        val isNew = state.providers.value.none { it.provider.id == provider.id }
+                        state.saveProvider(provider)
+                        if (apiKey.isNotBlank()) {
+                            if (isNew) {
+                                state.addKey(provider.id, label = provider.name, secret = apiKey, preferred = true)
+                            } else {
+                                // Editing: replace the preferred key's secret, or add one.
+                                val preferred = state.providers.value
+                                    .firstOrNull { it.provider.id == provider.id }
+                                    ?.keys?.firstOrNull { it.preferred }
+                                if (preferred != null) {
+                                    state.updateKey(preferred.id, preferred.label, preferred.enabled, true, apiKey)
+                                } else {
+                                    state.addKey(provider.id, label = provider.name, secret = apiKey, preferred = true)
+                                }
+                            }
+                        }
+                    }
                         .onSuccess {
                             state.notify(UiMessage(UiMessage.Kind.INFO, format(s.savedProvider, "name" to provider.name)))
                             creating = false

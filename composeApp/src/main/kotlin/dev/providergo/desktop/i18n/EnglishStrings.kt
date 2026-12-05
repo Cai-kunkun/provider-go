@@ -82,6 +82,9 @@ internal object EnglishStrings : Strings {
     override val fieldDefaultModel = "Default model (optional)"
     override val fieldDefaultModelHint = "Used when a request omits the model field"
     override val fieldHeaders = "Custom headers (one per line: Name: value)"
+    override val apiKeyField = "API Key"
+    override val apiKeyFieldHint = "Stored in the OS credential store. Leave blank to keep the current key."
+
     override val fieldEnabled = "Enabled"
     override val nameMustNotBeBlank = "Name must not be blank"
     override val baseUrlMustBeAbsolute = "Base URL must be an absolute http(s) URL"

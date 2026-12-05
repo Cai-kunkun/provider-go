@@ -90,6 +90,8 @@ internal interface Strings {
     val fieldDefaultModelHint: String
     val fieldHeaders: String
     val fieldEnabled: String
+    val apiKeyField: String
+    val apiKeyFieldHint: String
     val nameMustNotBeBlank: String
     val baseUrlMustBeAbsolute: String
 

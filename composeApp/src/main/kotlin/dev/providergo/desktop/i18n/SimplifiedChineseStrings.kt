@@ -81,6 +81,9 @@ internal object SimplifiedChineseStrings : Strings {
     override val fieldDefaultModel = "默认模型（可选）"
     override val fieldDefaultModelHint = "当请求未指定 model 时使用"
     override val fieldHeaders = "自定义标头（每行一项：名称: 值）"
+    override val apiKeyField = "API Key"
+    override val apiKeyFieldHint = "存储在操作系统凭据存储区。留空则保留现有密钥。"
+
     override val fieldEnabled = "启用"
     override val nameMustNotBeBlank = "名称不能为空"
     override val baseUrlMustBeAbsolute = "Base URL 必须是完整的 http(s) 网址"
