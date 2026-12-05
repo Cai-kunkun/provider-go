@@ -92,7 +92,17 @@ internal fun AppRoot(
     onQuit: () -> Unit,
 ) {
     val s = strings
-    var selected by remember { mutableStateOf(Destination.Overview) }
+    // The start page can be overridden with PROVIDER_GO_START_PAGE. Synthetic
+    // input does not reach Compose on this platform, so this is the only way to
+    // open a specific page for a screenshot or an automated check.
+    var selected by remember {
+        mutableStateOf(
+            System.getenv("PROVIDER_GO_START_PAGE")
+                ?.trim()
+                ?.let { name -> Destination.entries.firstOrNull { it.name.equals(name, ignoreCase = true) } }
+                ?: Destination.Overview,
+        )
+    }
     val snackbar = remember { SnackbarHostState() }
     val message by state.message.collectAsState()
     val scope = rememberCoroutineScope()
