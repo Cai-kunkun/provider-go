@@ -10,6 +10,10 @@ import dev.providergo.gateway.proxy.RoutePlanner
 import dev.providergo.gateway.proxy.SnapshotProvider
 import dev.providergo.gateway.proxy.PlanResult
 import io.ktor.client.HttpClient
+import io.ktor.client.statement.bodyAsText
+import io.ktor.client.plugins.timeout
+import io.ktor.client.request.get
+import io.ktor.client.request.header
 import io.ktor.client.engine.cio.CIO
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.http.ContentType
@@ -127,7 +131,7 @@ public fun Application.installGateway(deps: GatewayDependencies) {
         }
 
         get("/v1/models") {
-            handleListModels(call, deps, json, log)
+            handleListModels(call, deps, httpClient, json, log)
         }
 
         with(management) { installAdminRoutes() }
@@ -189,19 +193,18 @@ public const val CREDENTIAL_SERVICE: String = "provider-go"
 /**
  * `GET /v1/models`.
  *
- * Agents and SDKs probe this endpoint during startup. provider-go answers with a
- * synthesised list built from configuration rather than calling upstream, which
- * keeps it fast and free of per-provider credential juggling:
+ * The authoritative model list lives upstream, so this endpoint asks the first
+ * usable provider (same order and key selection as a chat request) and relays
+ * its response. Providers commonly implement `GET {base}/models`; the base URL
+ * already ends in `/v1`, giving `https://host/v1/models`.
  *
- * - every provider's default model,
- * - every mapping target (what a request can actually reach),
- * - every enabled mapping source (the names the agent is expected to use).
- *
- * The response follows the OpenAI list shape so existing clients accept it.
+ * If every upstream attempt fails, a list is synthesised from configuration so
+ * clients that probe during startup still get a usable answer.
  */
 private suspend fun handleListModels(
     call: io.ktor.server.application.ApplicationCall,
     deps: GatewayDependencies,
+    httpClient: HttpClient,
     json: Json,
     log: org.slf4j.Logger,
 ) {
@@ -215,6 +218,38 @@ private suspend fun handleListModels(
         return
     }
 
+    // Try upstream, in the same provider/key order a chat request would use.
+    for (provider in snapshot.orderedProviders()) {
+        val secret = snapshot.keysFor(provider.id)
+            .firstNotNullOfOrNull { key ->
+                runCatching {
+                    deps.credentials.get(deps.credentialService, credentialAccount(provider.id, key.id))
+                }.getOrNull()?.takeIf { it.isNotEmpty() }
+            }
+            ?: continue
+
+        val url = provider.baseUrl.trimEnd('/') + "/models"
+        val body = runCatching {
+            val response = httpClient.get(url) {
+                header(provider.authHeader, authValue(provider.authPrefix, secret))
+                provider.headers.forEach { (name, value) -> header(name, value) }
+                timeout { requestTimeoutMillis = 15_000 }
+            }
+            if (response.status.value in 200..299) {
+                response.bodyAsText()
+            } else {
+                null
+            }
+        }.getOrNull()
+
+        if (body != null) {
+            call.respondText(body, ContentType.Application.Json, HttpStatusCode.OK)
+            return
+        }
+        log.info("Upstream model listing failed for provider={}", provider.id)
+    }
+
+    // Fallback: synthesise from configuration.
     val ids = buildList {
         snapshot.providers.filter { it.enabled }.forEach { provider ->
             provider.defaultModel?.takeIf { it.isNotBlank() }?.let(::add)
@@ -232,3 +267,7 @@ private suspend fun handleListModels(
         HttpStatusCode.OK,
     )
 }
+
+/** Builds the auth header value the same way the proxy engine does. */
+private fun authValue(prefix: String, secret: String): String =
+    if (prefix.isBlank()) secret else "$prefix $secret"

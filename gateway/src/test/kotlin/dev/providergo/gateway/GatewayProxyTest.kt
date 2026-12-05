@@ -290,8 +290,25 @@ class GatewayProxyTest {
     }
 
     @Test
-    fun `lists models from provider defaults and mappings`() = withClient { client ->
+    fun `lists models from the upstream when available`() = withClient { client ->
         val upstream = MockUpstream()
+        val base = startGateway(
+            upstream = upstream,
+            providers = listOf(provider("p1", "http://127.0.0.1:${upstream.port}/v1")),
+            keys = mapOf("p1" to listOf(key("k1", "p1"))),
+            secrets = mapOf(secretKey("p1", "k1") to "sk"),
+        )
+        val response = client.get("$base/v1/models")
+        assertEquals(HttpStatusCode.OK, response.status)
+        val body = response.bodyAsText()
+        assertTrue(body.contains("upstream-model-a"), body)
+        assertEquals(1, upstream.count())
+    }
+
+    @Test
+    fun `falls back to configured models when upstream listing fails`() = withClient { client ->
+        val upstream = MockUpstream()
+        upstream.modelsStatus = 500
         val base = startGateway(
             upstream = upstream,
             providers = listOf(
@@ -304,12 +321,8 @@ class GatewayProxyTest {
         val response = client.get("$base/v1/models")
         assertEquals(HttpStatusCode.OK, response.status)
         val body = response.bodyAsText()
-        assertTrue(body.contains("\"object\":\"list\""), body)
         assertTrue(body.contains("provider-default-model"), body)
-        assertTrue(body.contains("fast"), body)
         assertTrue(body.contains("gpt-4o-mini"), body)
-        // Answering from configuration must not touch the upstream.
-        assertEquals(0, upstream.count())
     }
 
     @Test

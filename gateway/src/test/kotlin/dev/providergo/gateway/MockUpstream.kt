@@ -30,6 +30,10 @@ internal class MockUpstream : AutoCloseable {
 
     val requests = ConcurrentLinkedQueue<Recorded>()
     val streamingCalls = AtomicInteger()
+
+    /** Status returned by GET /models; set to a non-2xx value to test fallback. */
+    @Volatile
+    var modelsStatus: Int = 200
     private val script = ConcurrentLinkedQueue<Scripted>()
 
     private val socket = ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1"))
@@ -57,6 +61,7 @@ internal class MockUpstream : AutoCloseable {
         val requestLine = reader.readLine() ?: return
         val parts = requestLine.split(' ')
         val path = parts.getOrNull(1) ?: "/"
+        val method = parts.getOrNull(0) ?: "GET"
         val headers = mutableMapOf<String, String>()
         while (true) {
             val line = reader.readLine() ?: break
@@ -79,6 +84,25 @@ internal class MockUpstream : AutoCloseable {
         }
 
         requests += Recorded(path, headers["authorization"], body)
+
+        if (method == "GET" && path.endsWith("/models")) {
+            if (modelsStatus != 200) {
+                val err = """{"error":{"message":"listing failed"}}"""
+                val bytes = err.toByteArray(Charsets.UTF_8)
+                val out = BufferedOutputStream(socket.getOutputStream())
+                writeHead(out, modelsStatus, "application/json", bytes.size)
+                out.write(bytes)
+                out.flush()
+                return
+            }
+            val listing = """{"object":"list","data":[{"id":"upstream-model-a","object":"model"},{"id":"upstream-model-b","object":"model"}]}"""
+            val bytes = listing.toByteArray(Charsets.UTF_8)
+            val out = BufferedOutputStream(socket.getOutputStream())
+            writeHead(out, 200, "application/json", bytes.size)
+            out.write(bytes)
+            out.flush()
+            return
+        }
 
         val out = BufferedOutputStream(socket.getOutputStream())
         val next = script.poll() ?: Scripted.Json(200, DEFAULT_BODY)
