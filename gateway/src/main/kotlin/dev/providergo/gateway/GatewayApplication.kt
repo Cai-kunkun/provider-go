@@ -126,6 +126,10 @@ public fun Application.installGateway(deps: GatewayDependencies) {
             handleChatCompletions(call, deps, responder, json, log)
         }
 
+        get("/v1/models") {
+            handleListModels(call, deps, json, log)
+        }
+
         with(management) { installAdminRoutes() }
     }
 
@@ -181,3 +185,50 @@ public fun credentialAccount(providerId: String, keyId: String): String = "$prov
 
 /** Credential-store service name. */
 public const val CREDENTIAL_SERVICE: String = "provider-go"
+
+/**
+ * `GET /v1/models`.
+ *
+ * Agents and SDKs probe this endpoint during startup. provider-go answers with a
+ * synthesised list built from configuration rather than calling upstream, which
+ * keeps it fast and free of per-provider credential juggling:
+ *
+ * - every provider's default model,
+ * - every mapping target (what a request can actually reach),
+ * - every enabled mapping source (the names the agent is expected to use).
+ *
+ * The response follows the OpenAI list shape so existing clients accept it.
+ */
+private suspend fun handleListModels(
+    call: io.ktor.server.application.ApplicationCall,
+    deps: GatewayDependencies,
+    json: Json,
+    log: org.slf4j.Logger,
+) {
+    val snapshot = runCatching { deps.snapshotProvider.snapshot() }.getOrElse { error ->
+        log.error("Could not build the model list", error)
+        call.respondText(
+            """{"error":{"type":"gateway_error","message":"Could not read configuration"}}""",
+            ContentType.Application.Json,
+            HttpStatusCode.InternalServerError,
+        )
+        return
+    }
+
+    val ids = buildList {
+        snapshot.providers.filter { it.enabled }.forEach { provider ->
+            provider.defaultModel?.takeIf { it.isNotBlank() }?.let(::add)
+        }
+        snapshot.mappings.filter { it.enabled }.forEach { add(it.sourceModel); add(it.targetModel) }
+    }.distinct().sorted()
+
+    val created = System.currentTimeMillis() / 1000
+    val data = ids.joinToString(",") { id ->
+        """{"id":${quote(id)},"object":"model","created":$created,"owned_by":"provider-go"}"""
+    }
+    call.respondText(
+        """{"object":"list","data":[$data]}""",
+        ContentType.Application.Json,
+        HttpStatusCode.OK,
+    )
+}

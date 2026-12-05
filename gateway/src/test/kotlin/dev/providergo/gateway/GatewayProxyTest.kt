@@ -290,6 +290,29 @@ class GatewayProxyTest {
     }
 
     @Test
+    fun `lists models from provider defaults and mappings`() = withClient { client ->
+        val upstream = MockUpstream()
+        val base = startGateway(
+            upstream = upstream,
+            providers = listOf(
+                provider("p1", "http://127.0.0.1:${upstream.port}/v1", defaultModel = "provider-default-model"),
+            ),
+            keys = mapOf("p1" to listOf(key("k1", "p1"))),
+            mappings = listOf(dev.providergo.core.domain.ModelMapping("fast", "gpt-4o-mini")),
+            secrets = mapOf(secretKey("p1", "k1") to "sk"),
+        )
+        val response = client.get("$base/v1/models")
+        assertEquals(HttpStatusCode.OK, response.status)
+        val body = response.bodyAsText()
+        assertTrue(body.contains("\"object\":\"list\""), body)
+        assertTrue(body.contains("provider-default-model"), body)
+        assertTrue(body.contains("fast"), body)
+        assertTrue(body.contains("gpt-4o-mini"), body)
+        // Answering from configuration must not touch the upstream.
+        assertEquals(0, upstream.count())
+    }
+
+    @Test
     fun `management endpoint requires a bearer token`() = withClient { client ->
         val base = startGateway(
             upstream = MockUpstream(),
