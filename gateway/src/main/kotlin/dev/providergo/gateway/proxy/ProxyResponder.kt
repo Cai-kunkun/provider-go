@@ -54,7 +54,12 @@ public class ProxyResponder(
                             contentType = ContentType.Text.EventStream,
                             status = HttpStatusCode.fromValue(response.status),
                         ) {
-                            copyProgressive(response.channel, this)
+                            val transform = response.transform
+                            if (transform != null) {
+                                copyTransformed(response.channel, transform, this)
+                            } else {
+                                copyProgressive(response.channel, this)
+                            }
                         }
                     }
                 }
@@ -104,6 +109,53 @@ public class ProxyResponder(
                 sink.write(buffer, 0, read)
                 sink.flush()
             }
+        }
+    }
+
+    /**
+     * Copies [source] to [sink], re-framing it line by line through [transform].
+     *
+     * A `data:` payload can straddle two reads, so lines are assembled in a
+     * pending buffer and only complete lines are handed to the transform —
+     * parsing a partial payload would silently drop an event. Output is
+     * flushed whenever the transform produced text, so a translated stream
+     * still arrives progressively.
+     */
+    private suspend fun copyTransformed(
+        source: ByteReadChannel,
+        transform: SseLineTransform,
+        sink: java.io.OutputStream,
+    ) {
+        val buffer = ByteArray(BUFFER_SIZE)
+        val pending = StringBuilder()
+        while (true) {
+            val read = source.readAvailable(buffer, 0, buffer.size)
+            if (read == -1) break
+            if (read <= 0) continue
+            pending.append(String(buffer, 0, read, Charsets.UTF_8))
+            while (true) {
+                val newline = pending.indexOf('\n')
+                if (newline < 0) break
+                val line = pending.substring(0, newline)
+                pending.delete(0, newline + 1)
+                val out = transform.onLine(line)
+                if (out.isNotEmpty()) {
+                    sink.write(out.toByteArray(Charsets.UTF_8))
+                    sink.flush()
+                }
+            }
+        }
+        if (pending.isNotEmpty()) {
+            val out = transform.onLine(pending.toString())
+            if (out.isNotEmpty()) {
+                sink.write(out.toByteArray(Charsets.UTF_8))
+                sink.flush()
+            }
+        }
+        val tail = transform.finish()
+        if (tail.isNotEmpty()) {
+            sink.write(tail.toByteArray(Charsets.UTF_8))
+            sink.flush()
         }
     }
 

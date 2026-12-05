@@ -4,6 +4,7 @@ import dev.providergo.core.domain.ModelMapping
 import dev.providergo.core.domain.Provider
 import dev.providergo.core.freemodel.FreeAuth
 import dev.providergo.core.freemodel.FreeChannel
+import dev.providergo.core.freemodel.FreeWireProtocol
 import dev.providergo.core.routing.ModelResolver
 
 /**
@@ -50,6 +51,15 @@ public data class AttemptEndpoint(
     val authHeader: String,
     val authPrefix: String,
     val headers: Map<String, String>,
+    /**
+     * The wire shape this endpoint speaks.
+     *
+     * [ProxyEngine] always accepts and returns OpenAI-shaped JSON. When this is
+     * [FreeWireProtocol.ANTHROPIC_MESSAGES] the engine converts the body on the
+     * way out and the answer on the way back, so a channel that only speaks
+     * Messages is still reachable through the same OpenAI front door.
+     */
+    val protocol: FreeWireProtocol = FreeWireProtocol.OPENAI_CHAT,
 ) {
     /** Full chat-completions URL. */
     val chatCompletionsUrl: String
@@ -112,6 +122,7 @@ public object RoutePlanner {
                                 authHeader = "Authorization",
                                 authPrefix = channel.authPrefix,
                                 headers = channel.headers,
+                                protocol = channel.protocol,
                             ),
                             credentialLabel = "free:${channel.id}",
                             upstreamModel = resolved,

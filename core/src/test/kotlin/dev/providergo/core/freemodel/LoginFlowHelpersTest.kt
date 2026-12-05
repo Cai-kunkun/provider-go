@@ -61,8 +61,8 @@ class LoginFlowHelpersTest {
         assertTrue(FreeAuth.NONE in kinds)
         assertTrue(FreeAuth.STATIC_TOKEN in kinds)
         assertTrue(FreeAuth.DEVICE_CODE in kinds)
-        // Four account channels now: Cline, LobsterAI, Loomy, Raccoon.
-        assertEquals(4, FreeChannels.ALL.count { it.auth == FreeAuth.DEVICE_CODE })
+        // Six account channels: Cline, LobsterAI, Loomy, Raccoon, ZCode, MiniMax.
+        assertEquals(6, FreeChannels.ALL.count { it.auth == FreeAuth.DEVICE_CODE })
     }
 
     @Test
@@ -71,5 +71,7 @@ class LoginFlowHelpersTest {
         assertEquals(LoginStyle.LOOPBACK_REDIRECT, FreeChannels.LOBSTERAI.loginStyle)
         assertEquals(LoginStyle.SMS_CODE, FreeChannels.LOOMY.loginStyle)
         assertEquals(LoginStyle.QR_CODE, FreeChannels.RACCOON.loginStyle)
+        assertEquals(LoginStyle.DEVICE_CODE, FreeChannels.ZCODE.loginStyle)
+        assertEquals(LoginStyle.DEVICE_CODE, FreeChannels.MINIMAX.loginStyle)
     }
 }

@@ -46,19 +46,43 @@ public enum class LoginStyle {
 /**
  * The wire protocol an upstream speaks.
  *
- * Only [OPENAI_CHAT] can be routed by the transparent proxy today. The other
- * values are recorded so a channel that has a working login but an
- * incompatible wire shape is labelled honestly instead of appearing usable.
+ * [OPENAI_CHAT] is relayed untouched. [ANTHROPIC_MESSAGES] is translated: the
+ * engine converts an OpenAI body into Messages on the way out and converts the
+ * answer back, so the channel is reachable from both `/v1` and `/anthropic`.
  */
 public enum class FreeWireProtocol {
     /** `POST {base}/chat/completions` with an OpenAI-shaped body. */
     OPENAI_CHAT,
 
-    /** Anthropic Messages (`content` blocks, `system`, `max_tokens`). Not routable yet. */
+    /** Anthropic Messages (`content` blocks, `system`, `max_tokens`). */
     ANTHROPIC_MESSAGES,
 
     /** A vendor-specific agent endpoint that takes a custom request shape. */
     VENDOR_SPECIFIC,
+}
+
+/**
+ * How a channel publishes its model catalog.
+ *
+ * Every upstream invents its own listing shape, and guessing a generic rule
+ * silently produces an empty or wrong list. Naming the shape per channel keeps
+ * the parser honest: a channel cannot advertise a style the gateway cannot read.
+ */
+public enum class FreeModelsStyle {
+    /** `{"data":[{"id":...}]}` — the conventional OpenAI listing. */
+    OPENAI_DATA,
+
+    /** `{"free":[...]}` — Cline's allowance array. */
+    CLINE_FREE,
+
+    /** `{"data":{"categories":[{"type":"chat","models":[...]}]}}` — Raccoon. */
+    RACCOON_CATEGORIES,
+
+    /** `{"data":{"builtinModels":{...}}}` — ZCode's client configs. */
+    ZCODE_CONFIGS,
+
+    /** `{"models":{"<long-name>":{...}}}` — MiniMax Code. */
+    MINIMAX_MODELS,
 }
 
 /**
@@ -95,10 +119,35 @@ public data class FreeChannel(
     public val chatPath: String = "/chat/completions",
     public val website: String = "",
     public val quotaNote: String? = null,
+    /** How [modelsUrl]'s response should be read. */
+    public val modelsStyle: FreeModelsStyle = FreeModelsStyle.OPENAI_DATA,
+    /**
+     * Header the gateway must send the raw stored credential in, when the
+     * upstream does not take a plain `Bearer` token.
+     *
+     * The value carries the token verbatim: some vendors mint a JWT and expect
+     * `Authorization: Bearer <jwt>` (the default), while others expect their own
+     * scheme. `null` means the ordinary `[authPrefix] <token>` form.
+     */
+    public val credentialHeader: String? = null,
+    /**
+     * Extra credential fields this channel needs beyond the access token.
+     *
+     * ZCode, for example, rejects requests without a stable `X-Device-Mid`, so
+     * the device id has to travel inside the stored credential rather than in
+     * the compiled channel definition (it is per-install, not per-vendor).
+     */
+    public val requiresDeviceId: Boolean = false,
 ) {
-    /** Whether the transparent proxy can carry this channel's traffic. */
+    /**
+     * Whether the gateway can carry this channel's traffic.
+     *
+     * Both wire shapes are routable: a Messages-native upstream is translated
+     * by the engine, so it does not need a separate code path.
+     */
     public val routable: Boolean
-        get() = protocol == FreeWireProtocol.OPENAI_CHAT
+        get() = protocol == FreeWireProtocol.OPENAI_CHAT ||
+            protocol == FreeWireProtocol.ANTHROPIC_MESSAGES
 
     /** Full URL used for chat completions. */
     public val chatCompletionsUrl: String
@@ -171,6 +220,9 @@ public data class FreeChannelState(
  * reaches SQLite or a log line.
  *
  * @param expiresAtMillis absolute expiry, or `0` when the upstream did not say.
+ * @param deviceId a stable per-install identifier some channels must send
+ *   (`X-Device-Mid`); generated once at login and then reused, because changing
+ *   it makes the vendor see the account as a different machine.
  */
 public data class FreeCredential(
     public val accessToken: String,
@@ -178,6 +230,7 @@ public data class FreeCredential(
     public val tokenType: String = "Bearer",
     public val expiresAtMillis: Long = 0L,
     public val accountLabel: String? = null,
+    public val deviceId: String? = null,
 ) {
     /** `true` when [expiresAtMillis] says the token is past its lifetime. */
     public fun isExpired(nowMillis: Long = System.currentTimeMillis()): Boolean =

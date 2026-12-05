@@ -85,6 +85,7 @@ public fun Application.installGateway(deps: GatewayDependencies) {
         json = json,
     )
     val responder = ProxyResponder(engine)
+    val anthropicRoutes = dev.providergo.gateway.anthropic.AnthropicRoutes(engine, json)
 
     install(ContentNegotiation) { json(json) }
     install(CallLogging) { filter { call -> call.request.local.uri.startsWith("/v1") } }
@@ -133,6 +134,21 @@ public fun Application.installGateway(deps: GatewayDependencies) {
         }
 
         get("/v1/models") {
+            handleListModels(call, deps, httpClient, json, log)
+        }
+
+        // The Anthropic Messages front door. Two spellings are accepted because
+        // Anthropic SDKs differ in how they join a base URL with `/v1/messages`:
+        // a `base_url` ending in `/anthropic` produces `.../anthropic/v1/messages`,
+        // while one already ending in `/v1` produces `.../anthropic/messages`.
+        post("/anthropic/v1/messages") {
+            anthropicRoutes.handle(call, deps.snapshotProvider.snapshot())
+        }
+        post("/anthropic/messages") {
+            anthropicRoutes.handle(call, deps.snapshotProvider.snapshot())
+        }
+        // A few SDK versions probe this before the first call.
+        get("/anthropic/v1/models") {
             handleListModels(call, deps, httpClient, json, log)
         }
 
@@ -351,7 +367,7 @@ private suspend fun fetchFreeChannelModels(
     }
 
     return runCatching {
-        extractFreeModels(json.parseToJsonElement(body).jsonObject)
+        extractModels(json.parseToJsonElement(body).jsonObject, channel.modelsStyle)
     }.getOrElse {
         log.info("Could not parse the model list from free channel={}", channel.id)
         emptyList()
@@ -361,31 +377,39 @@ private suspend fun fetchFreeChannelModels(
 /**
  * Turns a channel's listing into model entries.
  *
- * Each channel publishes its own shape, so the three known layouts are handled
- * explicitly rather than one guessed generic rule:
- * - `data[]` with `id` — the conventional OpenAI listing (Kilo, OpenCode);
- * - `free[]` — Cline's free allowance, which its full `/models` does not carry;
- * - `categories[]` filtered to `type == "chat"` — Raccoon's catalog.
+ * Each upstream publishes its own shape, so every style is handled explicitly
+ * rather than by one guessed generic rule — a guessed rule silently yields an
+ * empty or wrong catalog, which looks like a dead channel.
  */
-private fun extractFreeModels(root: kotlinx.serialization.json.JsonObject): List<ModelEntry> {
-    (root["data"] as? kotlinx.serialization.json.JsonArray)?.let { data ->
-        val entries = data.mapNotNull { element ->
-            val obj = element.jsonObject
-            val id = obj["id"]?.jsonPrimitive?.contentOrNull() ?: return@mapNotNull null
-            ModelEntry(id = id, extra = obj - "id")
-        }
-        if (entries.isNotEmpty()) return entries
-    }
+private fun extractModels(
+    root: kotlinx.serialization.json.JsonObject,
+    style: dev.providergo.core.freemodel.FreeModelsStyle,
+): List<ModelEntry> = when (style) {
+    dev.providergo.core.freemodel.FreeModelsStyle.OPENAI_DATA -> openAiData(root)
+    dev.providergo.core.freemodel.FreeModelsStyle.CLINE_FREE -> clineFree(root)
+    dev.providergo.core.freemodel.FreeModelsStyle.RACCOON_CATEGORIES -> raccoonCategories(root)
+    dev.providergo.core.freemodel.FreeModelsStyle.ZCODE_CONFIGS -> zcodeConfigs(root)
+    dev.providergo.core.freemodel.FreeModelsStyle.MINIMAX_MODELS -> minimaxModels(root)
+}
 
-    (root["free"] as? kotlinx.serialization.json.JsonArray)?.let { free ->
-        val entries = free.mapNotNull { element ->
-            val obj = element.jsonObject
-            val id = obj["id"]?.jsonPrimitive?.contentOrNull() ?: return@mapNotNull null
-            ModelEntry(id = id, extra = obj - "id")
-        }
-        if (entries.isNotEmpty()) return entries
-    }
+/** `{"data":[{"id":...}]}` — the conventional OpenAI listing. */
+private fun openAiData(root: kotlinx.serialization.json.JsonObject): List<ModelEntry> =
+    (root["data"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull { element ->
+        val obj = element.jsonObject
+        val id = obj["id"]?.jsonPrimitive?.contentOrNull() ?: return@mapNotNull null
+        ModelEntry(id = id, extra = obj - "id")
+    }.orEmpty()
 
+/** `{"free":[...]}` — Cline's allowance, absent from its full `/models` list. */
+private fun clineFree(root: kotlinx.serialization.json.JsonObject): List<ModelEntry> =
+    (root["free"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull { element ->
+        val obj = element.jsonObject
+        val id = obj["id"]?.jsonPrimitive?.contentOrNull() ?: return@mapNotNull null
+        ModelEntry(id = id, extra = obj - "id")
+    }.orEmpty()
+
+/** `{"data":{"categories":[{"type":"chat","models":[...]}]}}` — Raccoon's catalog. */
+private fun raccoonCategories(root: kotlinx.serialization.json.JsonObject): List<ModelEntry> {
     val categories = root["data"]
         ?.let { runCatching { it.jsonObject["categories"] }.getOrNull() }
         ?.let { runCatching { it.jsonArray }.getOrNull() }
@@ -398,6 +422,57 @@ private fun extractFreeModels(root: kotlinx.serialization.json.JsonObject): List
         val id = obj["id"]?.jsonPrimitive?.contentOrNull() ?: return@mapNotNull null
         if (obj["visible"]?.jsonPrimitive?.contentOrNull() == "false") return@mapNotNull null
         ModelEntry(id = id, extra = obj - "id")
+    }
+}
+
+/**
+ * `{"data":{"builtinModels":{...}}}` — ZCode's client configs.
+ *
+ * `builtinModels` is an **object keyed by index**, not an array; treating it as
+ * an array yields a false "zero models".
+ */
+private fun zcodeConfigs(root: kotlinx.serialization.json.JsonObject): List<ModelEntry> {
+    val builtin = root["data"]
+        ?.let { runCatching { it.jsonObject["builtinModels"] }.getOrNull() }
+        ?: return emptyList()
+    val entries = when (builtin) {
+        is kotlinx.serialization.json.JsonArray -> builtin
+        is kotlinx.serialization.json.JsonObject -> kotlinx.serialization.json.JsonArray(builtin.values.toList())
+        else -> return emptyList()
+    }
+    return entries.mapNotNull { element ->
+        val obj = runCatching { element.jsonObject }.getOrNull() ?: return@mapNotNull null
+        val id = obj["modelId"]?.jsonPrimitive?.contentOrNull()
+            ?: obj["id"]?.jsonPrimitive?.contentOrNull()
+            ?: return@mapNotNull null
+        ModelEntry(id = id, extra = obj - "modelId")
+    }
+}
+
+/**
+ * `{"models":{"<long-name>":{...}}}` — MiniMax Code.
+ *
+ * The object key is the long model id and the entry's `name` is the short
+ * display name, so they must be read separately rather than merged.
+ */
+private fun minimaxModels(root: kotlinx.serialization.json.JsonObject): List<ModelEntry> {
+    val models: kotlinx.serialization.json.JsonObject =
+        root["models"] as? kotlinx.serialization.json.JsonObject
+            ?: root["data"]?.let { runCatching { it.jsonObject["models"] }.getOrNull() }
+                as? kotlinx.serialization.json.JsonObject
+            ?: return emptyList()
+    return models.entries.mapNotNull { (key, value) ->
+        val obj = runCatching { value.jsonObject }.getOrNull() ?: return@mapNotNull null
+        val id = obj["id"]?.jsonPrimitive?.contentOrNull() ?: key
+        val display = obj["name"]?.jsonPrimitive?.contentOrNull()
+        val extra = obj - "id" + (
+            if (display != null) {
+                mapOf("display_name" to kotlinx.serialization.json.JsonPrimitive(display))
+            } else {
+                emptyMap()
+            }
+            )
+        ModelEntry(id = id, extra = extra)
     }
 }
 

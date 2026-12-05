@@ -1,8 +1,10 @@
 package dev.providergo.gateway.proxy
 
+import dev.providergo.core.freemodel.FreeWireProtocol
 import dev.providergo.core.routing.FailureKind
 import dev.providergo.core.routing.RetryDecision
 import dev.providergo.core.routing.RetryPolicy
+import dev.providergo.core.wire.AnthropicUpstreamAdapter
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.timeout
 import io.ktor.client.request.HttpRequestBuilder
@@ -20,7 +22,24 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import org.slf4j.LoggerFactory
+
+/**
+ * A stateful translator applied to one SSE stream, line by line.
+ *
+ * Declared as an interface rather than a lambda pair so the responder can hold
+ * exactly one instance per response and call it in order; the translator's
+ * state (which content blocks are open, what the stop reason was) is what makes
+ * the translation correct.
+ */
+public interface SseLineTransform {
+    /** Consumes one raw SSE line and returns the text to write (may be empty). */
+    public fun onLine(line: String): String
+
+    /** Emits the closing events after the last line. */
+    public fun finish(): String
+}
 
 /** An upstream response ready to be relayed to the client. */
 public sealed interface UpstreamResponse {
@@ -34,11 +53,18 @@ public sealed interface UpstreamResponse {
     /**
      * A live SSE stream. [channel] is only valid for the duration of the relay
      * callback that receives it.
+     *
+     * @param transform when non-null, the stream is re-framed: [transform] sees
+     *   each upstream line and its output is what reaches the client. The
+     *   translation therefore runs inside the existing relay coroutine, keeping
+     *   back-pressure and client-disconnect cancellation intact — a separate
+     *   writer coroutine would survive a disconnect and leak the upstream read.
      */
     public class Streaming(
         public val status: Int,
         public val contentType: String?,
         public val channel: ByteReadChannel,
+        public val transform: SseLineTransform? = null,
     ) : UpstreamResponse
 }
 
@@ -79,6 +105,20 @@ public class ProxyEngine(
     private val log = LoggerFactory.getLogger(ProxyEngine::class.java)
 
     /**
+     * Resolves the secret for [account], unwrapping a free-channel credential.
+     *
+     * A free channel stores one opaque JSON blob (access token, refresh token,
+     * device id). Sending that blob verbatim as the bearer token is what the
+     * engine used to do, and every account channel answered 401 because of it.
+     * A plain provider key is not JSON, so it passes through unchanged.
+     */
+    private fun resolveStoredSecret(account: String): String? {
+        val stored = credentials(account) ?: return null
+        if (!account.startsWith("free:")) return stored
+        return dev.providergo.core.freemodel.parseFreeCredential(stored)?.accessToken ?: stored
+    }
+
+    /**
      * Runs [attempts] in order and relays the first usable response.
      *
      * @param isStream whether the client asked for SSE (`stream: true`).
@@ -96,7 +136,7 @@ public class ProxyEngine(
             val secret = when (val auth = attempt.auth) {
                 is AttemptAuth.None -> ""
                 is AttemptAuth.Static -> auth.token
-                is AttemptAuth.Stored -> credentials(auth.account)
+                is AttemptAuth.Stored -> resolveStoredSecret(auth.account)
             }
             // Only a stored credential can be absent; a keyless or public-token
             // channel is valid with an empty secret and must still be attempted.
@@ -173,7 +213,14 @@ public class ProxyEngine(
         val bodyWithModel = JsonObject(
             originalBody.toMutableMap().apply { put("model", JsonPrimitive(attempt.upstreamModel)) },
         )
-        val bodyText = json.encodeToString(JsonObject.serializer(), bodyWithModel)
+        // A Messages-native upstream needs the body in its own shape. The
+        // conversion happens here rather than in the planner so every route
+        // (chat completions and the Anthropic front door) gets it for free.
+        val outbound = when (attempt.endpoint.protocol) {
+            FreeWireProtocol.ANTHROPIC_MESSAGES -> AnthropicUpstreamAdapter.requestToAnthropic(bodyWithModel)
+            else -> bodyWithModel
+        }
+        val bodyText = json.encodeToString(JsonObject.serializer(), outbound)
 
         val statement = client.preparePost(attempt.endpoint.chatCompletionsUrl) {
             applyUpstreamHeaders(attempt, secret)
@@ -206,7 +253,9 @@ public class ProxyEngine(
                     return@execute
                 }
 
-                if (isStream && contentType?.match(ContentType.Text.EventStream) == true) {
+                if (attempt.endpoint.protocol == FreeWireProtocol.ANTHROPIC_MESSAGES) {
+                    relayAnthropic(response, attempt, isStream, secret, relay)
+                } else if (isStream && contentType?.match(ContentType.Text.EventStream) == true) {
                     // Stream inside the response scope so chunks are forwarded progressively
                     // and the connection is released once relaying finishes.
                     relay(
@@ -246,6 +295,55 @@ public class ProxyEngine(
         return outcome
     }
 
+    /**
+     * Relays a Messages-native upstream answer as OpenAI shape.
+     *
+     * Both branches produce a body the client already understands, so the
+     * responder stays unaware that this attempt spoke a different protocol.
+     * Streaming is re-framed by attaching a [SseLineTransform] to the response:
+     * the responder drives it inside its own relay coroutine, so client
+     * disconnects still cancel the upstream read.
+     */
+    private suspend fun relayAnthropic(
+        response: io.ktor.client.statement.HttpResponse,
+        attempt: Attempt,
+        isStream: Boolean,
+        secret: String,
+        relay: suspend (UpstreamResponse) -> Unit,
+    ) {
+        val contentType = response.contentType()
+        val model = attempt.upstreamModel
+        if (isStream && contentType?.match(ContentType.Text.EventStream) == true) {
+            val translator = AnthropicUpstreamAdapter.StreamTranslator(model)
+            relay(
+                UpstreamResponse.Streaming(
+                    status = response.status.value,
+                    contentType = ContentType.Text.EventStream.toString(),
+                    channel = response.bodyAsChannel(),
+                    transform = object : SseLineTransform {
+                        override fun onLine(line: String): String = translator.onLine(line)
+                        override fun finish(): String = translator.finish()
+                    },
+                ),
+            )
+        } else {
+            val text = sanitize(response.bodyAsText(), secret)
+            val root = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull()
+            val translated = if (root == null) {
+                upstreamErrorBody(FailureKind.CONNECT)
+            } else {
+                AnthropicUpstreamAdapter.responseToOpenAi(root, model).toString()
+            }
+            relay(
+                UpstreamResponse.Buffered(
+                    status = response.status.value,
+                    contentType = ContentType.Application.Json.toString(),
+                    body = translated,
+                ),
+            )
+        }
+    }
+
     private fun HttpRequestBuilder.applyUpstreamHeaders(attempt: Attempt, secret: String) {
         val endpoint = attempt.endpoint
         endpoint.headers.forEach { (name, value) ->
@@ -258,6 +356,19 @@ public class ProxyEngine(
         // A keyless attempt sends no auth header at all: Kilo's gateway rejects
         // any Authorization header, including an empty one.
         if (attempt.auth is AttemptAuth.None) return
+        // ZCode rejects inference with `400 code 3001` unless a stable device id
+        // is present. The value is not bound to a real machine, so the one minted
+        // at login is reused rather than regenerated per request. It lives in the
+        // stored credential blob, which is read again here (the resolved secret
+        // above is only the token).
+        val account = (attempt.auth as? AttemptAuth.Stored)?.account
+        if (account != null && account.startsWith("free:")) {
+            val stored = credentials(account)
+            dev.providergo.core.freemodel.parseFreeCredential(stored.orEmpty())
+                ?.deviceId
+                ?.takeIf { it.isNotBlank() }
+                ?.let { header("X-Device-Mid", it) }
+        }
         val authValue = if (endpoint.authPrefix.isBlank()) secret else "${endpoint.authPrefix} $secret"
         header(endpoint.authHeader, authValue)
     }

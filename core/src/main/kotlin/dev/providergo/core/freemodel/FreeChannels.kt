@@ -165,8 +165,82 @@ public object FreeChannels {
         quotaNote = "Uses your Raccoon account's allowance.",
     )
 
+    /**
+     * ZCode (智谱 z.ai free quota).
+     *
+     * Login: server-mediated device authorization (`POST /api/v1/oauth/cli/init`
+     * then `GET /api/v1/oauth/cli/poll/{flow_id}`). The flow deliberately
+     * bypasses `POST /api/v1/oauth/token`, which has been answering 500 since
+     * 2026-09-28 — the poll response carries the token directly.
+     *
+     * Inference is **Anthropic Messages** at
+     * `{origin}/api/v1/zcode-plan/anthropic/v1/messages`; the free lane answers
+     * `404 page not found` on any OpenAI path, so the OpenAI shape is not an
+     * option here. The engine translates.
+     *
+     * `X-Device-Mid` is mandatory on inference (`400 code 3001` without it) but
+     * its value is not bound to a real device, so provider-go generates and
+     * persists one per install.
+     */
+    public val ZCODE: FreeChannel = FreeChannel(
+        id = "zcode",
+        name = "ZCode",
+        baseUrl = "https://zcode.z.ai",
+        auth = FreeAuth.DEVICE_CODE,
+        protocol = FreeWireProtocol.ANTHROPIC_MESSAGES,
+        loginStyle = LoginStyle.DEVICE_CODE,
+        headers = mapOf(
+            "User-Agent" to "ZCode/3.14.3",
+            "HTTP-Referer" to "https://zcode.z.ai",
+            "X-ZCode-App-Version" to "3.14.3",
+            "X-Release-Channel" to "stable",
+            "X-Client-Language" to "zh-CN",
+            "X-Client-Timezone" to "Asia/Shanghai",
+            "X-Platform" to "win32",
+            "X-Os-Category" to "windows",
+            "anthropic-version" to "2023-06-01",
+        ),
+        modelsPath = "/api/v1/client/configs?app_version=3.14.3&platform=unknown",
+        chatPath = "/api/v1/zcode-plan/anthropic/v1/messages",
+        modelsStyle = FreeModelsStyle.ZCODE_CONFIGS,
+        website = "https://zcode.z.ai",
+        quotaNote = "Uses your ZCode account's free token allowance. Device id is generated locally.",
+    )
+
+    /**
+     * MiniMax Code (中国版).
+     *
+     * Login: OAuth 2.0 device-code grant with PKCE S256 against
+     * `https://account.minimax.cn/oauth2/device/code`. The token response's
+     * `scope` must contain `agent.default` or the credential is invalid — that
+     * check is enforced by the vendor's own client and repeated here.
+     *
+     * Inference is **Anthropic Messages** at
+     * `https://agent.minimax.cn/mavis/api/v1/llm/v1/messages`. The tokens are
+     * not JWTs (`mmoat_` prefix, 60 chars, no dots), so expiry can only come
+     * from the response's `expires_in`.
+     */
+    public val MINIMAX: FreeChannel = FreeChannel(
+        id = "minimax",
+        name = "MiniMax",
+        baseUrl = "https://agent.minimax.cn",
+        auth = FreeAuth.DEVICE_CODE,
+        protocol = FreeWireProtocol.ANTHROPIC_MESSAGES,
+        loginStyle = LoginStyle.DEVICE_CODE,
+        headers = mapOf(
+            "User-Agent" to "MiniMax-Code/1.0",
+            "Accept-Language" to "zh-CN",
+        ),
+        modelsPath = "/mavis/api/v1/models?region=cn&buildEnv=prod",
+        chatPath = "/mavis/api/v1/llm/v1/messages",
+        modelsStyle = FreeModelsStyle.MINIMAX_MODELS,
+        website = "https://agent.minimax.cn",
+        quotaNote = "Uses your MiniMax Code account's allowance.",
+    )
+
     /** Every channel, in display order. */
-    public val ALL: List<FreeChannel> = listOf(KILO, OPENCODE, CLINE, LOBSTERAI, LOOMY, RACCOON)
+    public val ALL: List<FreeChannel> =
+        listOf(KILO, OPENCODE, CLINE, LOBSTERAI, LOOMY, RACCOON, ZCODE, MINIMAX)
 
     /** Looks up a channel by its [FreeChannel.id]. */
     public fun byId(id: String): FreeChannel? = ALL.firstOrNull { it.id == id }

@@ -76,6 +76,8 @@ public class FreeLoginClient(
         FreeChannels.CLINE.id -> startClineLogin(channel)
         FreeChannels.LOBSTERAI.id -> startLobsteraiLogin(channel)
         FreeChannels.RACCOON.id -> startRaccoonLogin(channel)
+        FreeChannels.ZCODE.id -> startZcodeLogin(channel)
+        FreeChannels.MINIMAX.id -> startMinimaxLogin(channel)
         FreeChannels.LOOMY.id -> throw FreeLoginException(
             "Loomy 的登录需要在界面上填写手机号与短信验证码",
         )
@@ -459,6 +461,202 @@ public class FreeLoginClient(
 
     // ---- HTTP helpers ----
 
+    /**
+     * ZCode: server-mediated device authorization.
+     *
+     * `POST /api/v1/oauth/cli/init` returns `flow_id`, `authorize_url` and a
+     * suggested poll interval; the user authorizes in the browser and
+     * `GET /api/v1/oauth/cli/poll/{flow_id}` flips to `status: "ready"` with the
+     * JWT and the vendor access token.
+     *
+     * The `Authorization` on both calls is a **locally generated 32-byte hex
+     * session secret**, not a user credential — that is what the official CLI
+     * does. This path deliberately avoids `POST /api/v1/oauth/token`, which has
+     * been answering 500 since 2026-09-28.
+     *
+     * A network hiccup counts as "not yet": only a 4xx other than 408/429 is a
+     * terminal failure, matching the vendor client's own rule.
+     */
+    private suspend fun startZcodeLogin(channel: FreeChannel): PendingLogin {
+        val flowSecret = java.security.SecureRandom()
+            .let { random -> ByteArray(32).also(random::nextBytes) }
+            .joinToString("") { "%02x".format(it) }
+
+        val (status, init) = postJsonForStatus(
+            "$ZCODE_ORIGIN/api/v1/oauth/cli/init",
+            buildJsonObject { put("provider", JsonPrimitive("bigmodel")) },
+            zcodeHeaders(flowSecret),
+        )
+        if (status !in 200..299) throw FreeLoginException("ZCode 授权初始化失败（HTTP $status）")
+
+        val data = init.objectOrNull("data")
+            ?: throw FreeLoginException("ZCode 授权初始化响应缺少 data")
+        val flowId = data.string("flow_id")?.takeIf { it.isNotBlank() }
+            ?: throw FreeLoginException("ZCode 授权初始化响应缺少 flow_id")
+        val authorizeUrl = data.string("authorize_url")?.takeIf { it.startsWith("https://") }
+            ?: throw FreeLoginException("ZCode 授权初始化响应缺少合法的 authorize_url")
+        // The vendor validates that the interval is at least 1 second.
+        val intervalMillis = ((data.long("poll_interval_sec") ?: 2L).takeIf { it >= 1L } ?: 2L) * 1000
+        val deadline = System.currentTimeMillis() + ZCODE_LOGIN_TIMEOUT_MS
+
+        return PendingLogin(
+            channel = channel,
+            verificationUri = authorizeUrl,
+            userCode = null,
+            expiresAtMillis = deadline,
+            poll = {
+                var failures = 0
+                while (System.currentTimeMillis() < deadline) {
+                    delay(intervalMillis)
+                    val (pollStatus, poll) = runCatching {
+                        getJsonForStatus(
+                            "$ZCODE_ORIGIN/api/v1/oauth/cli/poll/" + urlEncode(flowId),
+                            zcodeHeaders(flowSecret),
+                        )
+                    }.getOrElse {
+                        if (++failures >= MAX_POLL_FAILURES) {
+                            throw FreeLoginException("ZCode 轮询连续失败，请重新发起登录", it)
+                        }
+                        continue
+                    }
+                    // 5xx and 408/429 are transient; any other 4xx is terminal.
+                    if (pollStatus >= 400 && pollStatus < 500 &&
+                        pollStatus != 408 && pollStatus != 429
+                    ) {
+                        throw FreeLoginException("ZCode 轮询被拒（HTTP $pollStatus）")
+                    }
+                    if (pollStatus !in 200..299) {
+                        if (++failures >= MAX_POLL_FAILURES) {
+                            throw FreeLoginException("ZCode 轮询连续失败，请重新发起登录")
+                        }
+                        continue
+                    }
+                    failures = 0
+                    val pollData = poll.objectOrNull("data") ?: continue
+                    when (pollData.string("status")) {
+                        "pending" -> continue
+                        "failed" -> throw FreeLoginException("ZCode 授权被拒绝或失败")
+                        "ready" -> {
+                            val jwt = pollData.string("token")?.takeIf { it.isNotBlank() }
+                                ?: throw FreeLoginException("ZCode 授权响应缺少 token")
+                            val user = pollData.objectOrNull("user")
+                            val label = user?.string("name")?.takeIf { it.isNotBlank() }
+                                ?: user?.string("email")?.takeIf { it.isNotBlank() }
+                                ?: user?.string("user_id")
+                            return@PendingLogin FreeCredential(
+                                accessToken = jwt,
+                                // The device id is mandatory on inference and is
+                                // not bound to a real machine, so one is minted
+                                // here and then reused for every later request.
+                                deviceId = java.util.UUID.randomUUID().toString(),
+                                accountLabel = label,
+                            )
+                        }
+                        else -> continue
+                    }
+                }
+                throw FreeLoginException("ZCode 授权超时，请重新发起")
+            },
+            cancel = { },
+        )
+    }
+
+    /**
+     * MiniMax Code: OAuth 2.0 device-code grant with PKCE.
+     *
+     * `POST {account}/oauth2/device/code` is a form post carrying `client_id`,
+     * `scope`, `audience` and the PKCE challenge; polling the token endpoint
+     * with `grant_type=urn:ietf:params:oauth:grant-type:device_code` either
+     * answers `authorization_pending` or the grant. The token response must
+     * carry `scope: agent.default` — without it the vendor's own client rejects
+     * the credential, so the same rule is applied here.
+     */
+    private suspend fun startMinimaxLogin(channel: FreeChannel): PendingLogin {
+        val verifier = java.security.SecureRandom()
+            .let { random -> ByteArray(32).also(random::nextBytes) }
+            .let { bytes -> java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(bytes) }
+        val challenge = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(verifier.toByteArray(Charsets.US_ASCII))
+            .let { java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(it) }
+
+        val (status, device) = postFormForStatus(
+            "$MINIMAX_ACCOUNT/oauth2/device/code",
+            mapOf(
+                "client_id" to MINIMAX_CLIENT_ID,
+                "scope" to MINIMAX_SCOPE,
+                "audience" to MINIMAX_AUDIENCE,
+                "code_challenge" to challenge,
+                "code_challenge_method" to "S256",
+            ),
+        )
+        if (status !in 200..299) throw FreeLoginException("MiniMax 设备授权失败（HTTP $status）")
+
+        val deviceCode = device.string("device_code")?.takeIf { it.isNotBlank() }
+            ?: throw FreeLoginException("MiniMax 设备授权响应缺少 device_code")
+        val userCode = device.string("user_code")
+        val verificationUri = device.string("verification_uri")
+            ?: device.string("verification_url")
+            ?: throw FreeLoginException("MiniMax 设备授权响应缺少 verification_uri")
+        val completeUri = device.string("verification_uri_complete") ?: verificationUri
+        // `interval` is in seconds; the vendor client defaults to 5.
+        val intervalMillis = ((device.long("interval") ?: 5L).takeIf { it > 0 } ?: 5L) * 1000
+        val expiresIn = device.long("expires_in") ?: 600L
+        val deadline = System.currentTimeMillis() + expiresIn * 1000
+
+        return PendingLogin(
+            channel = channel,
+            verificationUri = completeUri,
+            userCode = userCode,
+            expiresAtMillis = deadline,
+            poll = {
+                while (System.currentTimeMillis() < deadline) {
+                    delay(intervalMillis)
+                    val (tokenStatus, token) = runCatching {
+                        postFormForStatus(
+                            "$MINIMAX_ACCOUNT/oauth2/token",
+                            mapOf(
+                                "grant_type" to "urn:ietf:params:oauth:grant-type:device_code",
+                                "device_code" to deviceCode,
+                                "client_id" to MINIMAX_CLIENT_ID,
+                                "code_verifier" to verifier,
+                            ),
+                        )
+                    }.getOrElse { continue }
+
+                    val error = token.string("error")
+                    if (error != null) {
+                        // Only these two mean "keep waiting"; anything else is final.
+                        if (error == "authorization_pending" || error == "slow_down") continue
+                        val description = token.string("error_description") ?: error
+                        throw FreeLoginException("MiniMax 授权失败：$description")
+                    }
+                    if (tokenStatus !in 200..299) continue
+
+                    val accessToken = token.string("access_token")?.takeIf { it.isNotBlank() }
+                        ?: throw FreeLoginException("MiniMax 令牌响应缺少 access_token")
+                    val tokenType = token.string("token_type")
+                    if (tokenType == null || !tokenType.equals("bearer", ignoreCase = true)) {
+                        throw FreeLoginException("MiniMax 令牌响应的 token_type 不是 Bearer")
+                    }
+                    val scope = token.string("scope").orEmpty()
+                    if (scope.split(Regex("\\s+")).filter { it.isNotEmpty() }.none { it == MINIMAX_SCOPE }) {
+                        throw FreeLoginException("MiniMax 令牌响应的 scope 不含 $MINIMAX_SCOPE")
+                    }
+                    val expiresAt = token.long("expires_in")
+                        ?.let { System.currentTimeMillis() + it * 1000 } ?: 0L
+                    return@PendingLogin FreeCredential(
+                        accessToken = accessToken,
+                        refreshToken = token.string("refresh_token"),
+                        expiresAtMillis = expiresAt,
+                        accountLabel = null,
+                    )
+                }
+                throw FreeLoginException("MiniMax 授权超时，请重新发起")
+            },
+            cancel = { },
+        )
+    }
+
     private suspend fun postForm(url: String, form: Map<String, String>): JsonObject =
         postFormForStatus(url, form).second
 
@@ -487,6 +685,22 @@ public class FreeLoginClient(
                 header("accept", "application/json")
                 headers.forEach { (name, value) -> header(name, value) }
                 setBody(json.encodeToString(JsonObject.serializer(), payload))
+            }
+            response.status.value to response.bodyAsText()
+        } catch (error: Exception) {
+            throw FreeLoginException("无法连接登录端点：${error.message}", error)
+        }
+        return status to parseObject(text)
+    }
+
+    private suspend fun getJsonForStatus(
+        url: String,
+        headers: Map<String, String>,
+    ): Pair<Int, JsonObject> {
+        val (status, text) = try {
+            val response = client.get(url) {
+                header("accept", "application/json")
+                headers.forEach { (name, value) -> header(name, value) }
             }
             response.status.value to response.bodyAsText()
         } catch (error: Exception) {
@@ -578,6 +792,20 @@ public class FreeLoginClient(
         const val RACCOON_POLL_INTERVAL_MS = 2_000L
         const val RACCOON_LOGIN_TIMEOUT_MS = 300_000L
 
+        // ---- ZCode (智谱) ----
+        const val ZCODE_ORIGIN = "https://zcode.z.ai"
+
+        /** The official CLI's overall budget for the authorize-then-poll flow. */
+        const val ZCODE_LOGIN_TIMEOUT_MS = 300_000L
+
+        // ---- MiniMax Code ----
+        const val MINIMAX_ACCOUNT = "https://account.minimax.cn"
+
+        /** Public client id from the vendor's own `auth.json` / asar contracts. */
+        const val MINIMAX_CLIENT_ID = "mcode-public"
+        const val MINIMAX_SCOPE = "agent.default"
+        const val MINIMAX_AUDIENCE = "agent-backend"
+
         fun defaultClient() = HttpClient(CIO) {
             expectSuccess = false
             followRedirects = true
@@ -593,6 +821,21 @@ public class FreeLoginClient(
 /** Percent-encodes a query value. */
 internal fun urlEncode(value: String): String =
     java.net.URLEncoder.encode(value, Charsets.UTF_8)
+
+/**
+ * Headers for the ZCode login calls.
+ *
+ * The `Authorization` is a locally generated session secret — the official CLI
+ * sends its own secret the same way, and the poll endpoint authenticates the
+ * flow by it rather than by a user credential.
+ */
+private fun zcodeHeaders(flowSecret: String): Map<String, String> = mapOf(
+    "Authorization" to "Bearer $flowSecret",
+    "User-Agent" to "ZCode/3.14.3",
+    "HTTP-Referer" to "https://zcode.z.ai",
+    "X-ZCode-App-Version" to "3.14.3",
+    "X-Platform" to "win32",
+)
 
 /** Splits a query string into a map, ignoring malformed segments. */
 internal fun parseQuery(query: String): Map<String, String> =

@@ -22,6 +22,7 @@ public fun encodeFreeCredential(credential: FreeCredential): String = buildJsonO
     credential.refreshToken?.let { put("refreshToken", JsonPrimitive(it)) }
     credential.tokenType.takeIf { it != "Bearer" }?.let { put("tokenType", JsonPrimitive(it)) }
     credential.accountLabel?.let { put("accountLabel", JsonPrimitive(it)) }
+    credential.deviceId?.let { put("deviceId", JsonPrimitive(it)) }
     if (credential.expiresAtMillis > 0) {
         put("expiresAtMillis", JsonPrimitive(credential.expiresAtMillis))
     }
@@ -52,6 +53,7 @@ private fun fromJson(element: JsonObject): FreeCredential? {
         tokenType = element.firstString("tokenType", "token_type") ?: "Bearer",
         expiresAtMillis = element["expiresAtMillis"]?.jsonPrimitive?.longOrNull ?: 0L,
         accountLabel = element.firstString("accountLabel", "account_label"),
+        deviceId = element.firstString("deviceId", "device_id", "device_mid"),
     )
 }
 

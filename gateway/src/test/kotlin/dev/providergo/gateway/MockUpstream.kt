@@ -39,6 +39,15 @@ internal class MockUpstream : AutoCloseable {
     /** Model ids this upstream advertises. */
     @Volatile
     var modelIds: List<String> = listOf("upstream-model-a", "upstream-model-b")
+
+    /**
+     * A verbatim body for `GET .../models`.
+     *
+     * Set when a test needs a shape the generated listing cannot express (a
+     * `builtinModels` object, a `free` array, a `categories` tree).
+     */
+    @Volatile
+    var modelsBody: String? = null
     private val script = ConcurrentLinkedQueue<Scripted>()
 
     private val socket = ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1"))
@@ -90,7 +99,7 @@ internal class MockUpstream : AutoCloseable {
 
         requests += Recorded(path, headers["authorization"], body, headers)
 
-        if (method == "GET" && path.endsWith("/models")) {
+        if (method == "GET" && path.contains("/models")) {
             if (modelsStatus != 200) {
                 val err = """{"error":{"message":"listing failed"}}"""
                 val bytes = err.toByteArray(Charsets.UTF_8)
@@ -100,10 +109,12 @@ internal class MockUpstream : AutoCloseable {
                 out.flush()
                 return
             }
-            val items = modelIds.joinToString(",") {
-                "{\"id\":\"$it\",\"object\":\"model\",\"context_window\":1000}"
+            val listing = modelsBody ?: run {
+                val items = modelIds.joinToString(",") {
+                    "{\"id\":\"$it\",\"object\":\"model\",\"context_window\":1000}"
+                }
+                "{\"object\":\"list\",\"data\":[$items]}"
             }
-            val listing = "{\"object\":\"list\",\"data\":[$items]}"
             val bytes = listing.toByteArray(Charsets.UTF_8)
             val out = BufferedOutputStream(socket.getOutputStream())
             writeHead(out, 200, "application/json", bytes.size)
