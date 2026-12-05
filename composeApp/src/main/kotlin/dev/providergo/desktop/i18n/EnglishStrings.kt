@@ -4,6 +4,8 @@ package dev.providergo.desktop.i18n
 internal object EnglishStrings : Strings {
     override val appTagline = "Manage AI API providers and route agent traffic through one local endpoint."
     override val quit = "Quit"
+    override val quitKeepsGatewayRunning = "Quit closes this window; the gateway keeps running. Stop it from the Gateway page."
+
     override val cancel = "Cancel"
     override val save = "Save"
     override val delete = "Delete"

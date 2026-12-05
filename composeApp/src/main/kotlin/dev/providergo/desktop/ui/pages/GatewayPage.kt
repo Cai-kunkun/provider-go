@@ -66,6 +66,11 @@ internal fun GatewayPage(
             title = s.gatewayTitle,
             subtitle = s.gatewaySubtitle,
         )
+        Text(
+            s.quitKeepsGatewayRunning,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
 
         Card(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),

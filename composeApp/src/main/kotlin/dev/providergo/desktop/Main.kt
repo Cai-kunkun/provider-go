@@ -128,9 +128,11 @@ internal fun runDesktop() {
             }
         }
 
-        fun quit() {
+        // Quitting the UI does not stop the gateway: it is a service that is
+        // expected to keep serving agent tools. Stopping it is an explicit action,
+        // available from the Gateway page or `provider-go stop`.
+        fun quitUi() {
             windowVisible = false
-            runBlocking { supervisor.stop(force = false) }
             appState.close()
             exitApplication()
         }
@@ -161,7 +163,7 @@ internal fun runDesktop() {
                     onSettingsChange = { updated: AppSettings ->
                         scope.launch { appState.saveSettings(updated) }
                     },
-                    onQuit = ::quit,
+                    onQuit = ::quitUi,
                 )
                 }
             }
@@ -176,7 +178,7 @@ internal fun runDesktop() {
                 menu = {
                     Item("Show window", onClick = { windowVisible = true })
                     Separator()
-                    Item("Quit ${AppInfo.NAME}", onClick = ::quit)
+                    Item("Quit ${AppInfo.NAME}", onClick = ::quitUi)
                 },
             )
         }

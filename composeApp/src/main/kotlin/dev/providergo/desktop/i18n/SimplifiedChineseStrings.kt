@@ -4,6 +4,8 @@ package dev.providergo.desktop.i18n
 internal object SimplifiedChineseStrings : Strings {
     override val appTagline = "管理 AI API 提供商，并通过单一本机端点路由代理流量。"
     override val quit = "退出"
+    override val quitKeepsGatewayRunning = "退出只会关闭此窗口，网关会继续运行。请到「网关」页面停止它。"
+
     override val cancel = "取消"
     override val save = "保存"
     override val delete = "删除"

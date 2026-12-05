@@ -11,6 +11,7 @@ internal interface Strings {
     // App chrome
     val appTagline: String
     val quit: String
+    val quitKeepsGatewayRunning: String
     val cancel: String
     val save: String
     val delete: String
