@@ -79,18 +79,94 @@ public object FreeChannels {
         name = "Cline",
         baseUrl = "https://api.cline.bot/api/v1",
         auth = FreeAuth.DEVICE_CODE,
+        loginStyle = LoginStyle.DEVICE_CODE,
         headers = mapOf(
             "HTTP-Referer" to "https://cline.bot",
             "X-Title" to "Cline",
             "X-IS-MULTIROOT" to "false",
             "X-CLIENT-TYPE" to "cline-sdk",
         ),
+        // The free models are only in the `free` array of this listing; the full
+        // `/models` list does not contain any `cline-free/*` id.
+        modelsPath = "https://api.cline.bot/api/v1/ai/cline/recommended-models",
         website = "https://cline.bot",
         quotaNote = "Uses your Cline account's free allowance.",
     )
 
+    /**
+     * LobsterAI (有道).
+     *
+     * Login: the portal page redirects to a loopback server provider-go runs,
+     * and the authorization code is exchanged for a token. Verified 2026-12-05:
+     * the portal answers 200 and the version endpoint returns a real
+     * date-stamped build, which the exchange requires.
+     *
+     * Inference is OpenAI Chat Completions at
+     * `{api}/api/proxy/v1/chat/completions`, so the proxy can carry it. The
+     * client-capability header is mandatory: without it the upstream answers an
+     * opaque rejection.
+     */
+    public val LOBSTERAI: FreeChannel = FreeChannel(
+        id = "lobsterai",
+        name = "LobsterAI",
+        baseUrl = "https://lobsterai-server.youdao.com/api/proxy/v1",
+        auth = FreeAuth.DEVICE_CODE,
+        loginStyle = LoginStyle.LOOPBACK_REDIRECT,
+        headers = mapOf(
+            "X-LobsterAI-Client-Capabilities" to "kimi-k3-agentic-v1,thinking-level-control-v1",
+            "User-Agent" to "LobsterAI/0.1.0",
+        ),
+        // The listing lives at the API root, not under the proxy prefix.
+        modelsPath = "https://lobsterai-server.youdao.com/api/models/available",
+        website = "https://lobsterai.youdao.com",
+        quotaNote = "Uses your LobsterAI account's allowance.",
+    )
+
+    /**
+     * Loomy (讯飞).
+     *
+     * Login: phone number + SMS code. Verified 2026-12-05: the chat endpoint
+     * answers `100002 缺少 token` without a credential, so the channel is live.
+     *
+     * The account requests are HMAC-SHA1 signed with the client's published
+     * key, which is why [LoomyLoginClient] carries its own signing code.
+     */
+    public val LOOMY: FreeChannel = FreeChannel(
+        id = "loomy",
+        name = "Loomy",
+        baseUrl = "https://loomyad.xunfei.cn/api/v1",
+        auth = FreeAuth.DEVICE_CODE,
+        loginStyle = LoginStyle.SMS_CODE,
+        headers = mapOf("User-Agent" to "Loomy/1.0"),
+        website = "https://loomy.xunfei.cn",
+        quotaNote = "Uses your Loomy account's allowance.",
+    )
+
+    /**
+     * Raccoon (商汤).
+     *
+     * Login: scan a QR code rendered from a WeChat login page; provider-go
+     * polls until the scan completes. Verified 2026-12-05: the chat endpoint
+     * answers 401 `authorization_empty_error` without a token, so it is live.
+     */
+    public val RACCOON: FreeChannel = FreeChannel(
+        id = "raccoon",
+        name = "Raccoon",
+        baseUrl = "https://xiaohuanxiong.com/api/web/llm/v2",
+        auth = FreeAuth.DEVICE_CODE,
+        loginStyle = LoginStyle.QR_CODE,
+        headers = mapOf(
+            "User-Agent" to "Raccoon Work/1.0.35 (Windows)",
+            "X-Client-Platform" to "desktop-windows",
+            "X-Client-Version" to "v1.0.35",
+        ),
+        modelsPath = "/model_catalog",
+        website = "https://xiaohuanxiong.com",
+        quotaNote = "Uses your Raccoon account's allowance.",
+    )
+
     /** Every channel, in display order. */
-    public val ALL: List<FreeChannel> = listOf(KILO, OPENCODE, CLINE)
+    public val ALL: List<FreeChannel> = listOf(KILO, OPENCODE, CLINE, LOBSTERAI, LOOMY, RACCOON)
 
     /** Looks up a channel by its [FreeChannel.id]. */
     public fun byId(id: String): FreeChannel? = ALL.firstOrNull { it.id == id }

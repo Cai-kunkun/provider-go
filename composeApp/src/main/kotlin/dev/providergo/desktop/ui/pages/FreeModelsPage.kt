@@ -1,5 +1,6 @@
 package dev.providergo.desktop.ui.pages
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -38,6 +39,7 @@ import dev.providergo.core.freemodel.FreeChannelState
 import dev.providergo.core.freemodel.FreeCredential
 import dev.providergo.core.freemodel.FreeLoginClient
 import dev.providergo.core.freemodel.FreeLoginException
+import dev.providergo.core.freemodel.LoginStyle
 import dev.providergo.core.freemodel.PendingLogin
 import dev.providergo.desktop.i18n.format
 import dev.providergo.desktop.i18n.strings
@@ -266,14 +268,28 @@ private fun DeviceLoginDialog(
     var finished by remember { mutableStateOf(false) }
     val client = remember { FreeLoginClient() }
 
-    // Start the flow once when the dialog opens.
+    // SMS channels cannot start a flow without a phone number; they render a
+    // form instead of the polling view.
+    var phone by remember { mutableStateOf("") }
+    var smsCode by remember { mutableStateOf("") }
+    var msgId by remember { mutableStateOf<String?>(null) }
+    var sendingCode by remember { mutableStateOf(false) }
+
+    val isSms = channel.loginStyle == LoginStyle.SMS_CODE
+
+    // Start the flow once when the dialog opens (SMS channels wait for input).
     androidx.compose.runtime.LaunchedEffect(channel.id) {
+        if (isSms) return@LaunchedEffect
         busy = true
         error = null
         runCatching { client.start(channel) }
             .onSuccess { started ->
                 pending = started
-                runCatching { handler.openUri(started.verificationUri) }
+                // A QR flow shows the image in-app; a redirect flow opens the
+                // browser. Opening a QR page in the browser would be useless.
+                if (!started.isQrCode) {
+                    runCatching { handler.openUri(started.verificationUri) }
+                }
                 busy = false
                 scope.launch {
                     busy = true
@@ -312,6 +328,7 @@ private fun DeviceLoginDialog(
             ) {
                 when {
                     finished -> Text(s.freeLoginDone)
+                    isSms -> Unit
                     busy && pending == null -> Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(Spacing.Small),
@@ -329,19 +346,64 @@ private fun DeviceLoginDialog(
                     error == null -> Text(s.freeLoginReady)
                 }
 
-                pending?.let { started ->
-                    Text(s.freeLoginStep1, style = MaterialTheme.typography.bodySmall)
-                    Text(
-                        started.verificationUri,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary,
+                if (isSms && !finished) {
+                    SmsLoginForm(
+                        phone = phone,
+                        onPhoneChange = { phone = it },
+                        code = smsCode,
+                        onCodeChange = { smsCode = it },
+                        msgId = msgId,
+                        sending = sendingCode,
+                        onSendCode = {
+                            sendingCode = true
+                            scope.launch {
+                                runCatching { client.startLoomySms(phone.trim()) }
+                                    .onSuccess { id ->
+                                        msgId = id
+                                        state.notify(UiMessage(UiMessage.Kind.INFO, s.freeLoginCodeSent))
+                                    }
+                                    .onFailure { error = it.message ?: s.failed }
+                                sendingCode = false
+                            }
+                        },
+                        onSubmit = {
+                            scope.launch {
+                                runCatching { client.finishLoomySms(phone.trim(), smsCode.trim(), msgId!!) }
+                                    .onSuccess { credential ->
+                                        state.saveFreeCredential(channel, credential)
+                                        finished = true
+                                        state.notify(UiMessage(UiMessage.Kind.INFO, s.freeSignedIn))
+                                    }
+                                    .onFailure { error = it.message ?: s.failed }
+                            }
+                        },
                     )
-                    started.userCode?.let { code ->
-                        Text(format(s.freeLoginCode, "code" to code), style = MaterialTheme.typography.titleMedium)
+                }
+
+                pending?.let { started ->
+                    if (started.isQrCode) {
+                        Text(s.freeLoginScanQr, style = MaterialTheme.typography.bodySmall)
+                        QrImage(
+                            payload = started.verificationUri,
+                            modifier = Modifier.size(200.dp).align(Alignment.CenterHorizontally),
+                        )
+                    } else {
+                        Text(s.freeLoginStep1, style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            started.verificationUri,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        started.userCode?.let { code ->
+                            Text(
+                                format(s.freeLoginCode, "code" to code),
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                        }
+                        OutlinedButton(onClick = {
+                            runCatching { handler.openUri(started.verificationUri) }
+                        }) { Text(s.freeLoginReopen) }
                     }
-                    OutlinedButton(onClick = {
-                        runCatching { handler.openUri(started.verificationUri) }
-                    }) { Text(s.freeLoginReopen) }
                 }
 
                 error?.let {
@@ -396,4 +458,91 @@ private fun ManualTokenDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(s.cancel) } },
     )
+}
+
+/**
+ * Renders [payload] as a QR code.
+ *
+ * The matrix is computed once per payload and drawn as a grid of squares; no
+ * bitmap round trip is needed, which keeps it crisp at any size.
+ */
+@Composable
+private fun QrImage(payload: String, modifier: Modifier = Modifier) {
+    val matrix = remember(payload) {
+        runCatching {
+            val hints = mapOf(
+                com.google.zxing.EncodeHintType.MARGIN to 1,
+                com.google.zxing.EncodeHintType.CHARACTER_SET to "UTF-8",
+            )
+            com.google.zxing.qrcode.QRCodeWriter().encode(
+                payload,
+                com.google.zxing.BarcodeFormat.QR_CODE,
+                0,
+                0,
+                hints,
+            )
+        }.getOrNull()
+    }
+    val onSurface = MaterialTheme.colorScheme.onSurface
+    Canvas(modifier = modifier) {
+        val grid = matrix ?: return@Canvas
+        val cell = size.minDimension / grid.width
+        for (y in 0 until grid.height) {
+            for (x in 0 until grid.width) {
+                if (grid.get(x, y)) {
+                    drawRect(
+                        color = onSurface,
+                        topLeft = androidx.compose.ui.geometry.Offset(x * cell, y * cell),
+                        size = androidx.compose.ui.geometry.Size(cell, cell),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * The phone-number + SMS-code form used by channels that text a code.
+ *
+ * The two steps are separate because the upstream issues a `msgid` with the
+ * code that the verification request must echo back.
+ */
+@Composable
+private fun SmsLoginForm(
+    phone: String,
+    onPhoneChange: (String) -> Unit,
+    code: String,
+    onCodeChange: (String) -> Unit,
+    msgId: String?,
+    sending: Boolean,
+    onSendCode: () -> Unit,
+    onSubmit: () -> Unit,
+) {
+    val s = strings
+    Column(verticalArrangement = Arrangement.spacedBy(Spacing.Small)) {
+        dev.providergo.desktop.ui.components.LabeledField(
+            label = s.freeLoginPhone,
+            value = phone,
+            onValueChange = onPhoneChange,
+            supportingText = s.freeLoginPhoneHint,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.Small)) {
+            OutlinedButton(
+                onClick = onSendCode,
+                enabled = phone.isNotBlank() && !sending,
+            ) { Text(s.freeLoginSendCode) }
+        }
+        if (msgId != null) {
+            Text(s.freeLoginCodeSent, style = MaterialTheme.typography.bodySmall)
+            dev.providergo.desktop.ui.components.LabeledField(
+                label = s.freeLoginCodeField,
+                value = code,
+                onValueChange = onCodeChange,
+            )
+            Button(
+                onClick = onSubmit,
+                enabled = code.isNotBlank(),
+            ) { Text(s.freeLoginSubmit) }
+        }
+    }
 }

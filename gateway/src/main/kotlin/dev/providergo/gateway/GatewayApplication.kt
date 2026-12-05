@@ -351,16 +351,53 @@ private suspend fun fetchFreeChannelModels(
     }
 
     return runCatching {
-        val root = json.parseToJsonElement(body).jsonObject
-        val data = root["data"]?.jsonArray ?: return@runCatching emptyList()
-        data.mapNotNull { element ->
-            val obj = element.jsonObject
-            val id = obj["id"]?.jsonPrimitive?.content ?: return@mapNotNull null
-            ModelEntry(id = id, extra = obj - "id")
-        }
+        extractFreeModels(json.parseToJsonElement(body).jsonObject)
     }.getOrElse {
         log.info("Could not parse the model list from free channel={}", channel.id)
         emptyList()
+    }
+}
+
+/**
+ * Turns a channel's listing into model entries.
+ *
+ * Each channel publishes its own shape, so the three known layouts are handled
+ * explicitly rather than one guessed generic rule:
+ * - `data[]` with `id` — the conventional OpenAI listing (Kilo, OpenCode);
+ * - `free[]` — Cline's free allowance, which its full `/models` does not carry;
+ * - `categories[]` filtered to `type == "chat"` — Raccoon's catalog.
+ */
+private fun extractFreeModels(root: kotlinx.serialization.json.JsonObject): List<ModelEntry> {
+    (root["data"] as? kotlinx.serialization.json.JsonArray)?.let { data ->
+        val entries = data.mapNotNull { element ->
+            val obj = element.jsonObject
+            val id = obj["id"]?.jsonPrimitive?.contentOrNull() ?: return@mapNotNull null
+            ModelEntry(id = id, extra = obj - "id")
+        }
+        if (entries.isNotEmpty()) return entries
+    }
+
+    (root["free"] as? kotlinx.serialization.json.JsonArray)?.let { free ->
+        val entries = free.mapNotNull { element ->
+            val obj = element.jsonObject
+            val id = obj["id"]?.jsonPrimitive?.contentOrNull() ?: return@mapNotNull null
+            ModelEntry(id = id, extra = obj - "id")
+        }
+        if (entries.isNotEmpty()) return entries
+    }
+
+    val categories = root["data"]
+        ?.let { runCatching { it.jsonObject["categories"] }.getOrNull() }
+        ?.let { runCatching { it.jsonArray }.getOrNull() }
+        ?: return emptyList()
+    val chat = categories.firstOrNull { it.jsonObject["type"]?.jsonPrimitive?.contentOrNull() == "chat" }
+        ?: return emptyList()
+    val models = chat.jsonObject["models"]?.let { runCatching { it.jsonArray }.getOrNull() } ?: return emptyList()
+    return models.mapNotNull { element ->
+        val obj = element.jsonObject
+        val id = obj["id"]?.jsonPrimitive?.contentOrNull() ?: return@mapNotNull null
+        if (obj["visible"]?.jsonPrimitive?.contentOrNull() == "false") return@mapNotNull null
+        ModelEntry(id = id, extra = obj - "id")
     }
 }
 

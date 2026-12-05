@@ -21,6 +21,9 @@ dependencies {
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.coroutines.swing)
 
+    // QR rendering for the scan-to-sign-in channels.
+    implementation(libs.zxing.core)
+
     testImplementation(platform(libs.junit.bom))
     testImplementation(kotlin("test"))
     testImplementation(libs.junit.jupiter)
@@ -36,7 +39,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)
             packageName = "provider-go"
-            packageVersion = "0.1.9"
+            packageVersion = "0.2.0"
             description = "Manage AI API providers and expose a unified local API gateway."
             vendor = "provider-go"
 

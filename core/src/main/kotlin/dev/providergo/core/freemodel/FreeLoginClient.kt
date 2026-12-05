@@ -4,6 +4,7 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.request.forms.FormDataContent
+import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
@@ -25,12 +26,16 @@ import kotlinx.serialization.json.put
 /**
  * A login flow that has been started and is waiting for the user.
  *
- * @param verificationUri where the user must go.
+ * @param verificationUri where the user must go, or the QR page for a scan
+ *   flow.
  * @param userCode the code to type there, or `null` when the check happens
  *   server-side.
+ * @param isQrCode `true` when [verificationUri] is a page to render as a QR
+ *   code the user scans with their phone.
  * @param expiresAtMillis when the flow gives up, for display.
  * @param poll suspends until the user finishes; returns the credential or
  *   throws a [FreeLoginException].
+ * @param cancel releases resources (a loopback server, an in-flight request).
  */
 public class PendingLogin internal constructor(
     public val channel: FreeChannel,
@@ -39,6 +44,7 @@ public class PendingLogin internal constructor(
     public val expiresAtMillis: Long,
     public val poll: suspend () -> FreeCredential,
     public val cancel: () -> Unit,
+    public val isQrCode: Boolean = false,
 )
 
 /** A login (or credential-refresh) failure with a user-presentable message. */
@@ -68,7 +74,66 @@ public class FreeLoginClient(
      */
     public suspend fun start(channel: FreeChannel): PendingLogin = when (channel.id) {
         FreeChannels.CLINE.id -> startClineLogin(channel)
+        FreeChannels.LOBSTERAI.id -> startLobsteraiLogin(channel)
+        FreeChannels.RACCOON.id -> startRaccoonLogin(channel)
+        FreeChannels.LOOMY.id -> throw FreeLoginException(
+            "Loomy 的登录需要在界面上填写手机号与短信验证码",
+        )
         else -> throw FreeLoginException("${channel.name} has no supported login flow")
+    }
+
+    /**
+     * Loomy: SMS code login.
+     *
+     * Split from [start] because it needs the phone number up front. Returns the
+     * `msgid` the code must be submitted with.
+     */
+    public suspend fun startLoomySms(phone: String): String {
+        val body = jsonBody(
+            "base" to loomyBase(),
+            "param" to buildJsonObject {
+                put("ccode", JsonPrimitive("86"))
+                put("phone", JsonPrimitive(phone))
+                put("expire", JsonPrimitive(LOOMY_SMS_TTL_SECONDS))
+            },
+        )
+        val bodyText = json.encodeToString(JsonObject.serializer(), body)
+        val (status, response) = postJsonSignedForStatus(
+            "$LOOMY_ACCOUNT_BASE/login/phone/sendMsgCode",
+            bodyText,
+            loomyHeaders("POST", "/login/phone/sendMsgCode", bodyText),
+        )
+        if (status !in 200..299) throw FreeLoginException("Loomy 发送验证码失败（HTTP $status）")
+        requireLoomyOk(response)
+        val data = response.objectOrNull("data")
+        return data?.string("msgid")?.takeIf { it.isNotBlank() }
+            ?: throw FreeLoginException("Loomy 响应缺少 msgid")
+    }
+
+    /** Completes a Loomy login with the SMS code. */
+    public suspend fun finishLoomySms(phone: String, code: String, msgid: String): FreeCredential {
+        val body = jsonBody(
+            "base" to loomyBase(),
+            "param" to buildJsonObject {
+                put("ccode", JsonPrimitive("86"))
+                put("phone", JsonPrimitive(phone))
+                put("mcode", JsonPrimitive(code))
+                put("msgid", JsonPrimitive(msgid))
+                put("expire", JsonPrimitive(LOOMY_SESSION_TTL_SECONDS))
+            },
+        )
+        val bodyText = json.encodeToString(JsonObject.serializer(), body)
+        val (status, response) = postJsonSignedForStatus(
+            "$LOOMY_ACCOUNT_BASE/login/phone/checkCode",
+            bodyText,
+            loomyHeaders("POST", "/login/phone/checkCode", bodyText),
+        )
+        if (status !in 200..299) throw FreeLoginException("Loomy 登录失败（HTTP $status）")
+        requireLoomyOk(response)
+        val data = response.objectOrNull("data")
+        val session = data?.string("session")?.takeIf { it.isNotBlank() }
+            ?: throw FreeLoginException("Loomy 登录响应缺少 session")
+        return FreeCredential(accessToken = session, accountLabel = phone)
     }
 
     /**
@@ -198,6 +263,202 @@ public class FreeLoginClient(
 
     // ---- HTTP helpers ----
 
+    /**
+     * LobsterAI: loopback-redirect login.
+     *
+     * The portal page sends the browser to `http://127.0.0.1:{port}/auth/callback`
+     * with an authorization code and the `state` we sent. That server runs for
+     * the life of the login, exchanges the code, and answers the browser with a
+     * small "done" page so the user is not left on a spinner.
+     */
+    private suspend fun startLobsteraiLogin(channel: FreeChannel): PendingLogin {
+        val server = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))
+        val port = server.localPort
+        val state = java.util.UUID.randomUUID().toString()
+        val sessionUuid = java.util.UUID.randomUUID().toString()
+        val firstKeyfrom = System.currentTimeMillis().toString()
+        val clientVersion = fetchLobsteraiVersion() ?: LOBSTERAI_FALLBACK_VERSION
+        val redirect = "http://127.0.0.1:$port/auth/callback"
+        val loginUrl = "$LOBSTERAI_PORTAL/portal#/login?" +
+            "source=electron&redirect_uri=" + urlEncode(redirect) + "&state=" + urlEncode(state)
+
+        var closed = false
+        return PendingLogin(
+            channel = channel,
+            verificationUri = loginUrl,
+            userCode = null,
+            expiresAtMillis = System.currentTimeMillis() + LOBSTERAI_LOGIN_TIMEOUT_MS,
+            poll = {
+                try {
+                    // Only one request is expected; the browser sends it.
+                    server.soTimeout = LOBSTERAI_LOGIN_TIMEOUT_MS.toInt()
+                    val connection = server.accept()
+                    connection.use { socket ->
+                        val requestLine = socket.getInputStream().bufferedReader(Charsets.ISO_8859_1).readLine().orEmpty()
+                        val target = requestLine.split(' ').getOrNull(1).orEmpty()
+                        val params = parseQuery(target.substringAfter('?', ""))
+                        val out = socket.getOutputStream()
+                        val code = params["code"]
+                        if (code.isNullOrBlank() || params["state"] != state) {
+                            // A callback for another flow, or a forged one.
+                            out.write("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n".toByteArray())
+                            throw FreeLoginException("LobsterAI 回调参数无效")
+                        }
+                        val credential = exchangeLobsteraiCode(code, sessionUuid, firstKeyfrom, clientVersion)
+                        val page = "<html><body><h2>登录成功，可以关闭此窗口了</h2></body></html>"
+                        val bytes = page.toByteArray(Charsets.UTF_8)
+                        out.write(
+                            (
+                                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n" +
+                                    "Content-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
+                                ).toByteArray(Charsets.ISO_8859_1),
+                        )
+                        out.write(bytes)
+                        out.flush()
+                        credential
+                    }
+                } catch (error: FreeLoginException) {
+                    throw error
+                } catch (error: Exception) {
+                    throw FreeLoginException("LobsterAI 登录失败：${error.message}", error)
+                }
+            },
+            cancel = {
+                if (!closed) {
+                    closed = true
+                    runCatching { server.close() }
+                }
+            },
+        )
+    }
+
+    /** Exchanges a LobsterAI authorization code for a token. */
+    private suspend fun exchangeLobsteraiCode(
+        code: String,
+        uuid: String,
+        firstKeyfrom: String,
+        version: String,
+    ): FreeCredential {
+        val body = buildJsonObject {
+            put("authCode", JsonPrimitive(code))
+            put("firstKeyfrom", JsonPrimitive(firstKeyfrom))
+            put("latestKeyfrom", JsonPrimitive(System.currentTimeMillis().toString()))
+            put("uuid", JsonPrimitive(uuid))
+            put("version", JsonPrimitive(version))
+        }
+        val (status, response) = postJsonForStatus(
+            "$LOBSTERAI_API/api/auth/exchange",
+            body,
+            mapOf("User-Agent" to "LobsterAI/0.1.0", "Content-Type" to "application/json"),
+        )
+        if (status !in 200..299) throw FreeLoginException("LobsterAI 换取凭据失败（HTTP $status）")
+        // The token payload is `data`, with the display name under `data.user`.
+        val data = response.objectOrNull("data") ?: response
+        val access = data.string("accessToken") ?: data.string("access_token")
+            ?: throw FreeLoginException("LobsterAI 响应缺少 accessToken")
+        val user = data.objectOrNull("user")
+        val expiresIn = data.long("expiresIn")
+        return FreeCredential(
+            accessToken = access,
+            refreshToken = data.string("refreshToken") ?: data.string("refresh_token"),
+            expiresAtMillis = if (expiresIn != null) System.currentTimeMillis() + expiresIn * 1000L else 0L,
+            accountLabel = user?.string("nickname") ?: user?.string("id"),
+        )
+    }
+
+
+    /**
+     * Reads the current LobsterAI client version, which the exchange requires.
+     *
+     * The response nests it as `data.value.version`; a fallback is used when the
+     * endpoint is unreachable. The value is validated against the client's own
+     * format before use, because a malformed version fails the exchange in a way
+     * that does not name the cause.
+     */
+    private suspend fun fetchLobsteraiVersion(): String? {
+        val text = try {
+            val response = client.get("$LOBSTERAI_VERSION_API") {
+                header("accept", "application/json")
+                header("User-Agent", "LobsterAI/0.1.0")
+            }
+            if (response.status.value !in 200..299) return null
+            response.bodyAsText()
+        } catch (error: Exception) {
+            return null
+        }
+        return runCatching {
+            json.parseToJsonElement(text).jsonObject
+                .objectOrNull("data")
+                ?.objectOrNull("value")
+                ?.string("version")
+                ?.trim()
+                ?.takeIf { LOBBY_VERSION_RE.matches(it) }
+        }.getOrNull()
+    }
+
+
+    /**
+     * Raccoon: QR-code login.
+     *
+     * A random code names the login; the QR page carries it, the user scans it
+     * in WeChat, and the server flips the code to `success` with a token. Any
+     * transport hiccup is treated as `pending` so a flaky round does not abort
+     * a scan the user is mid-way through.
+     */
+    private fun startRaccoonLogin(channel: FreeChannel): PendingLogin {
+        val code = java.security.SecureRandom().let { random ->
+            ByteArray(16).also(random::nextBytes).joinToString("") { "%02x".format(it) }
+        }
+        // The upstream moved the scan page from `/login/mp` to `/login`; the
+        // code is passed the same way.
+        val qrUrl = "$RACCOON_API/login?code=$code&appname=" + urlEncode("商汤小浣熊官网")
+        val deadline = System.currentTimeMillis() + RACCOON_LOGIN_TIMEOUT_MS
+        return PendingLogin(
+            channel = channel,
+            verificationUri = qrUrl,
+            userCode = null,
+            expiresAtMillis = deadline,
+            isQrCode = true,
+            poll = {
+                while (System.currentTimeMillis() < deadline) {
+                    delay(RACCOON_POLL_INTERVAL_MS)
+                    // Any transport hiccup counts as "not yet": a flaky round must
+                    // not abort a scan the user is part-way through.
+                    val root = runCatching {
+                        postJsonForStatus(
+                            "$RACCOON_API/api/web/auth/v1/login_with_qrcode_code",
+                            buildJsonObject { put("qrcode_code", JsonPrimitive(code)) },
+                            mapOf("User-Agent" to "Raccoon Work/1.0.35 (Windows)"),
+                        ).second
+                    }.getOrNull() ?: continue
+
+                    // A non-zero envelope code means the round did not count, not
+                    // that the login failed; the client treats it the same way.
+                    if (root.long("code") != 0L) continue
+                    val data = root.objectOrNull("data") ?: continue
+                    when (data.string("status")) {
+                        "success" -> {
+                            // A `success` without a token is not a completion; keep
+                            // polling rather than storing an empty credential.
+                            val token = data.string("access_token")?.takeIf { it.isNotBlank() } ?: continue
+                            return@PendingLogin FreeCredential(
+                                accessToken = token,
+                                refreshToken = data.string("refresh_token"),
+                                expiresAtMillis = jwtExpiryMillis(token),
+                            )
+                        }
+                        "canceled" -> throw FreeLoginException("扫码登录已取消")
+                        else -> continue
+                    }
+                }
+                throw FreeLoginException("扫码登录超时，请重新发起")
+            },
+            cancel = { },
+        )
+    }
+
+    // ---- HTTP helpers ----
+
     private suspend fun postForm(url: String, form: Map<String, String>): JsonObject =
         postFormForStatus(url, form).second
 
@@ -226,6 +487,30 @@ public class FreeLoginClient(
                 header("accept", "application/json")
                 headers.forEach { (name, value) -> header(name, value) }
                 setBody(json.encodeToString(JsonObject.serializer(), payload))
+            }
+            response.status.value to response.bodyAsText()
+        } catch (error: Exception) {
+            throw FreeLoginException("无法连接登录端点：${error.message}", error)
+        }
+        return status to parseObject(text)
+    }
+
+    /**
+     * Posts a pre-serialised body with explicit headers.
+     *
+     * Takes the body as a string rather than an object because the signature
+     * covers those exact bytes; re-serialising an object could change them.
+     */
+    private suspend fun postJsonSignedForStatus(
+        url: String,
+        bodyText: String,
+        headers: Map<String, String>,
+    ): Pair<Int, JsonObject> {
+        val (status, text) = try {
+            val response = client.post(url) {
+                headers.forEach { (name, value) -> header(name, value) }
+                header("accept", "application/json")
+                setBody(bodyText)
             }
             response.status.value to response.bodyAsText()
         } catch (error: Exception) {
@@ -266,6 +551,33 @@ public class FreeLoginClient(
         /** Consecutive transport failures tolerated before a poll gives up. */
         const val MAX_POLL_FAILURES = 5
 
+        // ---- LobsterAI ----
+        const val LOBSTERAI_API = "https://lobsterai-server.youdao.com"
+        const val LOBSTERAI_PORTAL = "https://lobsterai.youdao.com"
+        const val LOBSTERAI_VERSION_API =
+            "https://api-overmind.youdao.com/openapi/get/luna/hardware/lobsterai/prod/update"
+
+        /** Used only when the version endpoint is unreachable. */
+        const val LOBSTERAI_FALLBACK_VERSION = "2026.9.4"
+
+        /** The client's own version format; a mismatch fails the exchange. */
+        val LOBBY_VERSION_RE = Regex("""^(\d+(?:\.\d+)*)(?:-[0-9A-Za-z.-]+)?$""")
+        const val LOBSTERAI_LOGIN_TIMEOUT_MS = 600_000L
+
+        // ---- Loomy (讯飞) ----
+        const val LOOMY_ACCOUNT_BASE = "https://account.xfinfr.com"
+        const val LOOMY_ACCESS_KEY_ID = "2thryby66wxi53sk"
+        const val LOOMY_ACCESS_KEY_SECRET = "zsak6eadrbawz683wf5r3m2snrwj868r"
+        const val LOOMY_APP_ID = "GM3LOOMY"
+        const val LOOMY_OK_CODE = "000000"
+        const val LOOMY_SMS_TTL_SECONDS = 300
+        const val LOOMY_SESSION_TTL_SECONDS = 1_209_600
+
+        // ---- Raccoon (商汤) ----
+        const val RACCOON_API = "https://xiaohuanxiong.com"
+        const val RACCOON_POLL_INTERVAL_MS = 2_000L
+        const val RACCOON_LOGIN_TIMEOUT_MS = 300_000L
+
         fun defaultClient() = HttpClient(CIO) {
             expectSuccess = false
             followRedirects = true
@@ -274,8 +586,135 @@ public class FreeLoginClient(
                 requestTimeoutMillis = 30_000
             }
         }
+
     }
 }
+
+/** Percent-encodes a query value. */
+internal fun urlEncode(value: String): String =
+    java.net.URLEncoder.encode(value, Charsets.UTF_8)
+
+/** Splits a query string into a map, ignoring malformed segments. */
+internal fun parseQuery(query: String): Map<String, String> =
+    query.split('&')
+        .filter { it.isNotBlank() }
+        .mapNotNull { part ->
+            val index = part.indexOf('=')
+            if (index <= 0) null
+            else java.net.URLDecoder.decode(part.substring(0, index), Charsets.UTF_8) to
+                java.net.URLDecoder.decode(part.substring(index + 1), Charsets.UTF_8)
+        }
+        .toMap()
+
+/** Reads the `exp` claim of a JWT, in millis; `0` when absent or opaque. */
+internal fun jwtExpiryMillis(token: String): Long {
+    val payload = token.split('.').getOrNull(1) ?: return 0L
+    val decoded = runCatching {
+        java.util.Base64.getUrlDecoder().decode(payload.padEnd((payload.length + 3) / 4 * 4, '='))
+    }.getOrNull() ?: return 0L
+    val exp = runCatching {
+        Json.parseToJsonElement(String(decoded, Charsets.UTF_8)).jsonObject.long("exp")
+    }.getOrNull() ?: return 0L
+    return exp * 1000L
+}
+
+/** Builds a JSON object from alternating key/value pairs. */
+internal fun jsonBody(vararg fields: Pair<String, kotlinx.serialization.json.JsonElement>): JsonObject =
+    JsonObject(fields.toMap())
+
+/**
+ * Throws unless the envelope reports success.
+ *
+ * The account service uses string codes and carries the human-readable reason in
+ * `desc`, so that text is surfaced unchanged; the caller cannot tell a wrong
+ * code from a bad phone number otherwise.
+ */
+private fun requireLoomyOk(response: JsonObject) {
+    val code = response.string("code")
+    // The account service reports success with the string "000000".
+    if (code == "000000") return
+    val message = response.string("desc")?.takeIf { it.isNotBlank() }
+        ?: response.string("message")?.takeIf { it.isNotBlank() }
+        ?: "业务错误 ${code ?: "(缺少 code)"}"
+    throw FreeLoginException("Loomy 登录失败：$message")
+}
+
+/**
+ * The `base` envelope every iFlytek account request carries.
+ *
+ * All five fields are part of the client fingerprint the account service
+ * checks; the client sends `ua` naming macOS even on Windows, which is copied
+ * verbatim rather than corrected.
+ */
+internal fun loomyBase(): JsonObject = buildJsonObject {
+    put("appid", JsonPrimitive("GM3LOOMY"))
+    put("modelid", JsonPrimitive("Web"))
+    put("version", JsonPrimitive("1.0.0"))
+    put("devid", JsonPrimitive("web"))
+    put("ua", JsonPrimitive("Loomy|Desktop|Electron|macOS"))
+    put("traceid", JsonPrimitive(java.util.UUID.randomUUID().toString().replace("-", "")))
+}
+
+/**
+ * Builds the signed headers the iFlytek account service expects.
+ *
+ * The signature covers a nine-line string (method, path, query, body MD5,
+ * content type, date, nonce, and two always-empty header sections), signed with
+ * HMAC-SHA1. Signing only a timestamp returns 401, so the whole canonical string
+ * is required. The body passed here must be byte-identical to the body sent,
+ * because a second serialisation with different key order or spacing invalidates
+ * the signature.
+ */
+internal fun loomyHeaders(method: String, path: String, body: String): Map<String, String> {
+    val date = java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME
+        .format(java.time.ZonedDateTime.now(java.time.ZoneOffset.UTC))
+    val nonce = java.util.UUID.randomUUID().toString()
+    val contentType = "application/json"
+    val md5 = if (body.isEmpty()) "" else java.util.Base64.getEncoder().encodeToString(
+        java.security.MessageDigest.getInstance("MD5").digest(body.toByteArray(Charsets.UTF_8)),
+    )
+    val stringToSign = listOf(
+        method.uppercase(),
+        buildEscapedPath(path),
+        "",
+        md5,
+        contentType,
+        date,
+        nonce,
+        "",
+        "",
+    ).joinToString("\n")
+    val mac = javax.crypto.Mac.getInstance("HmacSHA1")
+    mac.init(javax.crypto.spec.SecretKeySpec("zsak6eadrbawz683wf5r3m2snrwj868r".toByteArray(), "HmacSHA1"))
+    val signature = java.util.Base64.getEncoder().encodeToString(mac.doFinal(stringToSign.toByteArray(Charsets.UTF_8)))
+    return buildMap {
+        put("Authorization", "account 2thryby66wxi53sk:$signature")
+        put("Date", date)
+        put("Nonce", nonce)
+        put("Content-Type", contentType)
+        if (md5.isNotEmpty()) put("Content-MD5", md5)
+    }
+}
+
+/** Percent-encodes a path segment the way the iFlytek client does. */
+internal fun buildEscapedPath(rawPath: String): String {
+    var clean = if (rawPath.startsWith("/")) rawPath else "/$rawPath"
+    if (clean.length > 1 && clean.endsWith("/")) clean = clean.dropLast(1)
+    return clean.split('/').joinToString("/") { segment ->
+        if (segment.isEmpty()) "" else escapeRfc3986(segment)
+    }
+}
+
+/** RFC 3986 escaping: `encodeURIComponent` plus the characters it leaves alone. */
+private fun escapeRfc3986(value: String): String =
+    java.net.URLEncoder.encode(value, Charsets.UTF_8)
+        .replace("+", "%20")
+        .replace("!", "%21")
+        .replace("'", "%27")
+        .replace("(", "%28")
+        .replace(")", "%29")
+        .replace("*", "%2A")
+
 
 // ---- JSON accessors ----
 

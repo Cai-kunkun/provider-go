@@ -21,9 +21,10 @@ public enum class FreeAuth {
 }
 
 /**
- * How a device-code login completes: some upstreams hand the browser a code the
- * user types on a verification page, others poll a server-side flow that was
- * started from a URL.
+ * How a login is carried out.
+ *
+ * Each value names a flow [FreeLoginClient] can actually execute, so a channel
+ * cannot advertise a login the app does not implement.
  */
 public enum class LoginStyle {
     /** RFC 8628 device authorization: `user_code` + `verification_uri`. */
@@ -31,6 +32,15 @@ public enum class LoginStyle {
 
     /** A server-side flow started by a POST; the browser only visits a URL. */
     POLLING_FLOW,
+
+    /** The vendor page redirects to a loopback server provider-go runs. */
+    LOOPBACK_REDIRECT,
+
+    /** The user scans a QR code; provider-go polls for completion. */
+    QR_CODE,
+
+    /** The upstream texts a code that the user types back. */
+    SMS_CODE,
 }
 
 /**
@@ -63,6 +73,8 @@ public enum class FreeWireProtocol {
  * @param baseUrl OpenAI-compatible base, already ending in `/v1` where the
  *   upstream wants it.
  * @param auth how requests are authenticated.
+ * @param loginStyle the login flow this channel uses, when [auth] is
+ *   [FreeAuth.DEVICE_CODE].
  * @param staticToken the public token for [FreeAuth.STATIC_TOKEN].
  * @param headers client-identity headers the upstream expects. Omitting these
  *   can produce an opaque rejection even when the request is otherwise valid.
@@ -75,6 +87,7 @@ public data class FreeChannel(
     public val baseUrl: String,
     public val auth: FreeAuth,
     public val protocol: FreeWireProtocol = FreeWireProtocol.OPENAI_CHAT,
+    public val loginStyle: LoginStyle? = null,
     public val staticToken: String? = null,
     public val authPrefix: String = "Bearer",
     public val headers: Map<String, String> = emptyMap(),
@@ -91,9 +104,15 @@ public data class FreeChannel(
     public val chatCompletionsUrl: String
         get() = baseUrl.trimEnd('/') + chatPath
 
-    /** Full URL used for the model listing. */
+    /**
+     * Full URL used for the model listing.
+     *
+     * [modelsPath] may be an absolute URL when the listing lives on a different
+     * path root than the chat endpoint, which is the case for channels whose
+     * chat traffic is routed through a proxy prefix.
+     */
     public val modelsUrl: String
-        get() = baseUrl.trimEnd('/') + modelsPath
+        get() = if (modelsPath.startsWith("http")) modelsPath else baseUrl.trimEnd('/') + modelsPath
 
     /**
      * Provider id the gateway uses for this channel.
@@ -112,6 +131,16 @@ public data class FreeChannel(
         public fun credentialAccount(channelId: String): String = PROVIDER_ID_PREFIX + channelId
     }
 }
+
+/** Where a login sends the user, and what it needs from them. */
+public data class LoginPrompt(
+    /** URL to open, or the QR page for [LoginStyle.QR_CODE]. */
+    public val url: String,
+    /** Text the user must type, when the flow asks for one. */
+    public val userCode: String? = null,
+    /** `true` when [url] is an image to display as a QR code. */
+    public val isQrImage: Boolean = false,
+)
 
 /** A model advertised by a free channel, with the extra fields upstream sent. */
 public data class FreeModel(

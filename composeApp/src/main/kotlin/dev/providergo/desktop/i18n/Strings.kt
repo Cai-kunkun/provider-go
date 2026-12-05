@@ -62,6 +62,13 @@ internal interface Strings {
     val freeLoginReady: String
     val freeLoginDone: String
     val freeLoginStep1: String
+    val freeLoginScanQr: String
+    val freeLoginPhone: String
+    val freeLoginPhoneHint: String
+    val freeLoginSendCode: String
+    val freeLoginCodeField: String
+    val freeLoginSubmit: String
+    val freeLoginCodeSent: String
     val freeLoginCode: String
     val freeLoginReopen: String
 

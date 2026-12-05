@@ -22,9 +22,18 @@ class FreeChannelTest {
     fun `base urls are absolute and produce well-formed urls`() {
         FreeChannels.ALL.forEach { channel ->
             assertTrue(channel.baseUrl.startsWith("https://"), "${channel.id} baseUrl")
-            assertEquals(channel.baseUrl + "/chat/completions", channel.chatCompletionsUrl)
-            assertEquals(channel.baseUrl + "/models", channel.modelsUrl)
+            assertEquals(channel.baseUrl + channel.chatPath, channel.chatCompletionsUrl, channel.id)
+            // modelsPath may be absolute when the listing lives elsewhere.
+            val expected = if (channel.modelsPath.startsWith("http")) {
+                channel.modelsPath
+            } else {
+                channel.baseUrl + channel.modelsPath
+            }
+            assertEquals(expected, channel.modelsUrl, channel.id)
         }
+        // The channels whose listing is not the conventional `/models` path.
+        assertEquals("https://lobsterai-server.youdao.com/api/models/available", FreeChannels.LOBSTERAI.modelsUrl)
+        assertEquals("https://xiaohuanxiong.com/api/web/llm/v2/model_catalog", FreeChannels.RACCOON.modelsUrl)
     }
 
     @Test
