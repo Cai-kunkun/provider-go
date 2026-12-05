@@ -47,7 +47,7 @@ import dev.providergo.desktop.state.AppState
 import dev.providergo.desktop.state.UiMessage
 import dev.providergo.desktop.theme.Spacing
 import dev.providergo.desktop.ui.components.EmptyState
-import dev.providergo.desktop.ui.components.PageHeader
+import dev.providergo.desktop.ui.components.PageHeading
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -67,7 +67,7 @@ internal fun FreeModelsPage(state: AppState, scope: CoroutineScope) {
     var signingOut by remember { mutableStateOf<FreeChannel?>(null) }
 
     Column(verticalArrangement = Arrangement.spacedBy(Spacing.Large)) {
-        PageHeader(title = s.freeModelsTitle, subtitle = s.freeModelsSubtitle)
+        PageHeading(title = s.freeModelsTitle, subtitle = s.freeModelsSubtitle)
 
         if (channels.isEmpty()) {
             EmptyState(title = s.freeModelsNoneTitle, body = s.freeModelsNoneBody)

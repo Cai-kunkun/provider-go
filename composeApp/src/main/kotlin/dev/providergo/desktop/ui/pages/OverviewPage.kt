@@ -4,111 +4,128 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
-import dev.providergo.desktop.state.AppState
-import dev.providergo.desktop.theme.Spacing
-import dev.providergo.desktop.ui.components.PageHeader
-import dev.providergo.desktop.ui.components.Section
-import dev.providergo.desktop.ui.components.StatusLine
-import dev.providergo.gateway.supervisor.GatewayState
+import androidx.compose.ui.unit.dp
 import dev.providergo.desktop.i18n.format
 import dev.providergo.desktop.i18n.strings
+import dev.providergo.desktop.state.AppState
+import dev.providergo.desktop.theme.Spacing
+import dev.providergo.desktop.ui.components.AppCard
+import dev.providergo.desktop.ui.components.Hairline
+import dev.providergo.desktop.ui.components.OutlinedPanel
+import dev.providergo.desktop.ui.components.PageHeading
+import dev.providergo.desktop.ui.components.PillTone
+import dev.providergo.desktop.ui.components.StatTile
+import dev.providergo.desktop.ui.components.StatusPill
+import dev.providergo.gateway.supervisor.GatewayState
 
+/**
+ * The landing page.
+ *
+ * Restructured around what a user actually wants to know on opening the app:
+ * is the gateway up, and what can it reach. Stats come first as a scannable
+ * grid; the endpoint reference sits below as a compact list rather than a card
+ * per route.
+ */
 @Composable
 internal fun OverviewPage(state: AppState, gatewayState: GatewayState) {
     val s = strings
     val providers by state.providers.collectAsState()
     val mappings by state.mappings.collectAsState()
-    // Free channels are part of what this app can reach, so leaving them out of
-    // the overview made nine built-in channels look like they did not exist.
-    // Only the channels that are enabled and usable without a login are
-    // counted as "usable now"; a login-only channel still needs the user.
     val freeChannels by state.freeChannels.collectAsState()
     val freeReady = freeChannels.count { it.usableNow }
 
     Column(verticalArrangement = Arrangement.spacedBy(Spacing.Large)) {
-        PageHeader(
-            title = s.overviewTitle,
-            subtitle = s.overviewSubtitle,
-        )
+        PageHeading(title = s.overviewTitle, subtitle = s.overviewSubtitle)
 
+        // Two rows of tiles: routing configuration, then the built-in free
+        // channels. Four per row so the numbers stay comparable at a glance.
         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.Medium)) {
-            StatCard(s.statProviders, providers.size.toString(), s.statProvidersCaption, Modifier.weight(1f))
-            StatCard(s.statActive, providers.count { it.provider.enabled }.toString(), s.statActiveCaption, Modifier.weight(1f))
-            StatCard(s.statKeys, providers.sumOf { it.keyCount }.toString(), s.statKeysCaption, Modifier.weight(1f))
-            StatCard(s.statMappings, mappings.size.toString(), s.statMappingsCaption, Modifier.weight(1f))
+            StatTile(
+                s.statProviders,
+                providers.size.toString(),
+                s.statProvidersCaption,
+                Modifier.weight(1f),
+            )
+            StatTile(
+                s.statActive,
+                providers.count { it.provider.enabled }.toString(),
+                s.statActiveCaption,
+                Modifier.weight(1f),
+            )
+            StatTile(
+                s.statKeys,
+                providers.sumOf { it.keyCount }.toString(),
+                s.statKeysCaption,
+                Modifier.weight(1f),
+            )
+            StatTile(
+                s.statMappings,
+                mappings.size.toString(),
+                s.statMappingsCaption,
+                Modifier.weight(1f),
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.Medium)) {
+            StatTile(
+                s.statFreeChannels,
+                freeChannels.size.toString(),
+                s.statFreeChannelsCaption,
+                Modifier.weight(1f),
+            )
+            // Accented: the one number that says "you can send a request right
+            // now without configuring anything".
+            StatTile(
+                s.statFreeReady,
+                freeReady.toString(),
+                s.statFreeReadyCaption,
+                Modifier.weight(1f),
+                accent = true,
+            )
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.Medium)) {
-            StatCard(s.statFreeChannels, freeChannels.size.toString(), s.statFreeChannelsCaption, Modifier.weight(1f))
-            StatCard(s.statFreeReady, freeReady.toString(), s.statFreeReadyCaption, Modifier.weight(1f))
-        }
+        GatewaySection(gatewayState)
 
-        Section(s.sectionGateway) {
-            Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                ),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(
-                    modifier = Modifier.padding(Spacing.Medium),
-                    verticalArrangement = Arrangement.spacedBy(Spacing.Small),
-                ) {
-                    when (gatewayState) {
-                        is GatewayState.Running -> {
-                            StatusLine(format(s.gatewayRunningAt, "url" to gatewayState.info.baseUrl), ok = true)
-                            Text(
-                                format(s.gatewayPointAgents, "url" to gatewayState.info.baseUrl),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        GatewayState.Starting -> StatusLine(s.gatewayStarting, ok = false)
-                        GatewayState.Stopping -> StatusLine(s.gatewayStopping, ok = false)
-                        is GatewayState.Failed -> StatusLine(gatewayState.message, ok = false)
-                        GatewayState.Stopped -> StatusLine(s.gatewayStoppedHint, ok = false)
-                    }
+        EndpointSection(gatewayState)
+    }
+}
+
+@Composable
+private fun GatewaySection(gatewayState: GatewayState) {
+    val s = strings
+    Column(verticalArrangement = Arrangement.spacedBy(Spacing.Small)) {
+        Text(s.sectionGateway, style = MaterialTheme.typography.titleMedium)
+        AppCard(Modifier.fillMaxWidth()) {
+            when (gatewayState) {
+                is GatewayState.Running -> {
+                    StatusPill(s.chipRunning, PillTone.OK)
+                    Text(
+                        gatewayState.info.baseUrl,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        format(s.gatewayPointAgents, "url" to gatewayState.info.baseUrl),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
-            }
-        }
-
-        Section(s.sectionEndpoint) {
-            Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                ),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(
-                    modifier = Modifier.padding(Spacing.Medium),
-                    verticalArrangement = Arrangement.spacedBy(Spacing.Small),
-                ) {
-                    // Both front doors are listed: an OpenAI client and an
-                    // Anthropic SDK take different paths, and the overview is
-                    // where a user looks first.
-                    Text("POST /v1/chat/completions", style = MaterialTheme.typography.titleSmall)
+                GatewayState.Starting -> StatusPill(s.chipStarting, PillTone.WARN)
+                GatewayState.Stopping -> StatusPill(s.chipStopping, PillTone.WARN)
+                is GatewayState.Failed -> {
+                    StatusPill(s.chipError, PillTone.ERROR)
+                    Text(gatewayState.message, style = MaterialTheme.typography.bodySmall)
+                }
+                GatewayState.Stopped -> {
+                    StatusPill(s.chipStopped, PillTone.NEUTRAL)
                     Text(
-                        s.endpointDescription,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text("POST /anthropic/v1/messages", style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        s.endpointAnthropicMessages,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        s.endpointAnthropicHint,
+                        s.gatewayStoppedHint,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -118,20 +135,54 @@ internal fun OverviewPage(state: AppState, gatewayState: GatewayState) {
     }
 }
 
+/**
+ * The endpoint reference.
+ *
+ * One panel with a row per route, split by hairlines, instead of one card per
+ * endpoint: the shape is a small table and a table reads faster than a stack of
+ * equal-weight cards.
+ */
 @Composable
-private fun StatCard(label: String, value: String, caption: String, modifier: Modifier = Modifier) {
+private fun EndpointSection(gatewayState: GatewayState) {
     val s = strings
-    Card(
-        modifier = modifier,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+    val base = (gatewayState as? GatewayState.Running)?.info?.baseUrl ?: "http://127.0.0.1:8787"
+    Column(verticalArrangement = Arrangement.spacedBy(Spacing.Small)) {
+        Text(s.sectionEndpoint, style = MaterialTheme.typography.titleMedium)
+        OutlinedPanel(Modifier.fillMaxWidth()) {
+            EndpointRow("POST", "/v1/chat/completions", s.endpointDescription, base)
+            Hairline()
+            EndpointRow("POST", "/anthropic/v1/messages", s.endpointAnthropicMessages, base)
+            Hairline()
+            EndpointRow("GET", "/v1/models", s.endpointModels, base)
+            Hairline()
+            EndpointRow("GET", "/health", s.endpointHealth, base)
+        }
+    }
+}
+
+@Composable
+private fun EndpointRow(method: String, path: String, description: String, baseUrl: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.Medium),
     ) {
-        Column(
-            modifier = Modifier.padding(Spacing.Medium),
-            verticalArrangement = Arrangement.spacedBy(Spacing.ExtraSmall),
-        ) {
-            Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(value, style = MaterialTheme.typography.headlineMedium)
-            Text(caption, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            method,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.tertiary,
+            modifier = Modifier.width(48.dp),
+        )
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Spacing.ExtraSmall)) {
+            Text(
+                "$baseUrl$path",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            Text(
+                description,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

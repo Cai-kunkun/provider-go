@@ -31,7 +31,7 @@ import dev.providergo.desktop.state.UiMessage
 import dev.providergo.desktop.theme.Spacing
 import dev.providergo.desktop.ui.components.ConfirmDialog
 import dev.providergo.desktop.ui.components.EmptyState
-import dev.providergo.desktop.ui.components.PageHeader
+import dev.providergo.desktop.ui.components.PageHeading
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import dev.providergo.desktop.i18n.format
@@ -47,7 +47,7 @@ internal fun ProvidersPage(state: AppState, scope: CoroutineScope) {
     var managingKeys by remember { mutableStateOf<AppState.ProviderUi?>(null) }
 
     Column(verticalArrangement = Arrangement.spacedBy(Spacing.Large)) {
-        PageHeader(
+        PageHeading(
             title = s.providersTitle,
             subtitle = s.providersSubtitle,
         ) {

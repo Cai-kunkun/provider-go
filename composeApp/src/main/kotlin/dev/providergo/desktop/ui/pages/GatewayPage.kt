@@ -22,7 +22,10 @@ import dev.providergo.desktop.state.AppState
 import dev.providergo.desktop.state.UiMessage
 import dev.providergo.desktop.theme.Spacing
 import dev.providergo.desktop.ui.components.LabeledField
-import dev.providergo.desktop.ui.components.PageHeader
+import dev.providergo.desktop.ui.components.AppCard
+import dev.providergo.desktop.ui.components.PageHeading
+import dev.providergo.desktop.ui.components.PillTone
+import dev.providergo.desktop.ui.components.StatusPill
 import dev.providergo.desktop.ui.components.Section
 import dev.providergo.desktop.ui.components.StatusLine
 import dev.providergo.gateway.supervisor.GatewayState
@@ -62,7 +65,7 @@ internal fun GatewayPage(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(Spacing.Large)) {
-        PageHeader(
+        PageHeading(
             title = s.gatewayTitle,
             subtitle = s.gatewaySubtitle,
         )
@@ -72,33 +75,35 @@ internal fun GatewayPage(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
-        Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(modifier = Modifier.padding(Spacing.Medium), verticalArrangement = Arrangement.spacedBy(Spacing.Small)) {
-                when (gatewayState) {
-                    is GatewayState.Running -> {
-                        StatusLine(s.gatewayRuntime, ok = true)
-                        Text(format(s.gatewayBaseUrl, "url" to gatewayState.info.baseUrl), style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            if (gatewayState.owned) s.gatewayManagedByApp else s.gatewayAdopted,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    GatewayState.Starting -> StatusLine(s.gatewayStarting, ok = false)
-                    GatewayState.Stopping -> StatusLine(s.gatewayStopping, ok = false)
-                    is GatewayState.Failed -> StatusLine(format(s.gatewayFailedPrefix, "message" to gatewayState.message), ok = false)
-                    GatewayState.Stopped -> StatusLine(s.chipStopped, ok = false)
+        AppCard(Modifier.fillMaxWidth()) {
+            when (gatewayState) {
+                is GatewayState.Running -> {
+                    StatusPill(s.gatewayRuntime, PillTone.OK)
+                    Text(
+                        gatewayState.info.baseUrl,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        if (gatewayState.owned) s.gatewayManagedByApp else s.gatewayAdopted,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
+                GatewayState.Starting -> StatusPill(s.gatewayStarting, PillTone.WARN)
+                GatewayState.Stopping -> StatusPill(s.gatewayStopping, PillTone.WARN)
+                is GatewayState.Failed -> {
+                    StatusPill(s.gatewayFailedPrefix, PillTone.ERROR)
+                    Text(gatewayState.message, style = MaterialTheme.typography.bodySmall)
+                }
+                GatewayState.Stopped -> StatusPill(s.chipStopped, PillTone.NEUTRAL)
+            }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(Spacing.Small)) {
-                    val running = gatewayState is GatewayState.Running
-                    Button(onClick = ::start, enabled = !running) { Text(s.start) }
-                    OutlinedButton(onClick = ::stop, enabled = running) { Text(s.stop) }
-                    OutlinedButton(onClick = ::restart) { Text(s.restart) }
-                }
+            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.Small)) {
+                val running = gatewayState is GatewayState.Running
+                Button(onClick = ::start, enabled = !running) { Text(s.start) }
+                OutlinedButton(onClick = ::stop, enabled = running) { Text(s.stop) }
+                OutlinedButton(onClick = ::restart, enabled = running) { Text(s.restart) }
             }
         }
 
@@ -176,14 +181,7 @@ private fun EndpointList(baseUrl: String, authRequired: Boolean) {
             )
         }
 
-        Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(
-                modifier = Modifier.padding(Spacing.Medium),
-                verticalArrangement = Arrangement.spacedBy(Spacing.Medium),
-            ) {
+        AppCard(Modifier.fillMaxWidth()) {
                 EndpointRow(
                     label = s.endpointChatCompletions,
                     path = "/v1/chat/completions",
@@ -229,7 +227,6 @@ private fun EndpointList(baseUrl: String, authRequired: Boolean) {
                         copiedPath.value = "/health"
                     },
                 )
-            }
         }
     }
 }

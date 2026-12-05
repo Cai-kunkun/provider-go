@@ -28,7 +28,7 @@ import dev.providergo.desktop.state.UiMessage
 import dev.providergo.desktop.theme.Spacing
 import dev.providergo.desktop.ui.components.EmptyState
 import dev.providergo.desktop.ui.components.LabeledField
-import dev.providergo.desktop.ui.components.PageHeader
+import dev.providergo.desktop.ui.components.PageHeading
 import dev.providergo.desktop.ui.components.Section
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -48,7 +48,7 @@ internal fun RoutingPage(state: AppState, scope: CoroutineScope) {
     val routeList = ordered.mapNotNull { entry -> providers.firstOrNull { it.provider.id == entry.providerId } }
 
     Column(verticalArrangement = Arrangement.spacedBy(Spacing.Large)) {
-        PageHeader(
+        PageHeading(
             title = s.routingTitle,
             subtitle = s.routingSubtitle,
         )

@@ -26,7 +26,7 @@ import dev.providergo.desktop.i18n.strings
 import dev.providergo.desktop.state.AppState
 import dev.providergo.desktop.theme.Spacing
 import dev.providergo.desktop.ui.components.LabeledField
-import dev.providergo.desktop.ui.components.PageHeader
+import dev.providergo.desktop.ui.components.PageHeading
 import dev.providergo.desktop.ui.components.Section
 import dev.providergo.desktop.ui.components.StatusLine
 
@@ -39,7 +39,7 @@ internal fun SettingsPage(
 ) {
     val s = strings
     Column(verticalArrangement = Arrangement.spacedBy(Spacing.Large)) {
-        PageHeader(title = s.settingsTitle, subtitle = s.settingsSubtitle)
+        PageHeading(title = s.settingsTitle, subtitle = s.settingsSubtitle)
 
         Section(s.sectionAppearance) {
             Card(
