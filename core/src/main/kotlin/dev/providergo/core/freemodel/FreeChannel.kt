@@ -138,6 +138,14 @@ public data class FreeChannel(
      * the compiled channel definition (it is per-install, not per-vendor).
      */
     public val requiresDeviceId: Boolean = false,
+    /**
+     * Whether the model listing is available without a login.
+     *
+     * ZCode publishes its catalog on an unauthenticated endpoint, so hiding the
+     * channel's models until the user signs in would make a working channel look
+     * empty. Inference still needs the credential.
+     */
+    public val publicModels: Boolean = false,
 ) {
     /**
      * Whether the gateway can carry this channel's traffic.

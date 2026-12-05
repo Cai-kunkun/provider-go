@@ -520,10 +520,25 @@ public class FreeLoginClient(
                         continue
                     }
                     // 5xx and 408/429 are transient; any other 4xx is terminal.
+                    // The body carries a business code (`3004 invalid_flow` means
+                    // the flow died or the secret does not match it), so it is
+                    // surfaced rather than reduced to the bare status.
                     if (pollStatus >= 400 && pollStatus < 500 &&
                         pollStatus != 408 && pollStatus != 429
                     ) {
-                        throw FreeLoginException("ZCode 轮询被拒（HTTP $pollStatus）")
+                        val code = poll.long("code")
+                        val message = poll.string("msg")?.takeIf { it.isNotBlank() }
+                        val detail = listOfNotNull(
+                            code?.let { "code $it" },
+                            message,
+                        ).joinToString(": ")
+                        throw FreeLoginException(
+                            if (detail.isEmpty()) {
+                                "ZCode 轮询被拒（HTTP $pollStatus）"
+                            } else {
+                                "ZCode 轮询被拒（HTTP $pollStatus，$detail）"
+                            },
+                        )
                     }
                     if (pollStatus !in 200..299) {
                         if (++failures >= MAX_POLL_FAILURES) {

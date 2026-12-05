@@ -348,9 +348,16 @@ private suspend fun fetchFreeChannelModels(
                     deps.credentialService,
                     dev.providergo.core.freemodel.FreeChannel.credentialAccount(channel.id),
                 )
-            }.getOrNull() ?: return emptyList()
-            val token = parseFreeCredential(stored)?.accessToken ?: return emptyList()
-            channel.authPrefix + " " + token
+            }.getOrNull()
+            val token = stored?.let { parseFreeCredential(it)?.accessToken }
+            when {
+                !token.isNullOrBlank() -> channel.authPrefix + " " + token
+                // A channel whose catalog is public is still listed while signed
+                // out; otherwise its models would look missing rather than
+                // merely needing a login.
+                channel.publicModels -> null
+                else -> return emptyList()
+            }
         }
     }
 
@@ -450,29 +457,43 @@ private fun zcodeConfigs(root: kotlinx.serialization.json.JsonObject): List<Mode
 }
 
 /**
- * `{"models":{"<long-name>":{...}}}` — MiniMax Code.
+ * `{"providers":[{"providerId":"minimax","config":{"models":{...}}}]}` — MiniMax Code.
  *
- * The object key is the long model id and the entry's `name` is the short
- * display name, so they must be read separately rather than merged.
+ * The catalog is nested one level deeper than it looks: a `providers` array whose
+ * `minimax` entry carries the model map. Reading `root.models` (the obvious
+ * guess) yields an empty catalog, which is indistinguishable from a dead channel.
+ *
+ * The map key is the long model id and the entry's `name` is the short display
+ * name, so they are read separately rather than merged. `model_order` fixes the
+ * display order when present.
  */
 private fun minimaxModels(root: kotlinx.serialization.json.JsonObject): List<ModelEntry> {
-    val models: kotlinx.serialization.json.JsonObject =
-        root["models"] as? kotlinx.serialization.json.JsonObject
-            ?: root["data"]?.let { runCatching { it.jsonObject["models"] }.getOrNull() }
-                as? kotlinx.serialization.json.JsonObject
-            ?: return emptyList()
+    val providers = root["providers"] as? kotlinx.serialization.json.JsonArray ?: return emptyList()
+    val minimax = providers.firstOrNull {
+        runCatching { it.jsonObject["providerId"]?.jsonPrimitive?.contentOrNull() }.getOrNull() == "minimax"
+    }?.jsonObject ?: return emptyList()
+    val config = minimax["config"] as? kotlinx.serialization.json.JsonObject ?: return emptyList()
+    val models = config["models"] as? kotlinx.serialization.json.JsonObject ?: return emptyList()
+
+    val order = (config["model_order"] as? kotlinx.serialization.json.JsonArray)
+        ?.mapNotNull { it.jsonPrimitive.contentOrNull() }
+        ?.withIndex()
+        ?.associate { (position, id) -> id to position }
+
     return models.entries.mapNotNull { (key, value) ->
         val obj = runCatching { value.jsonObject }.getOrNull() ?: return@mapNotNull null
+        // The key is the long id; `id` inside the entry is rarely present.
         val id = obj["id"]?.jsonPrimitive?.contentOrNull() ?: key
         val display = obj["name"]?.jsonPrimitive?.contentOrNull()
-        val extra = obj - "id" + (
-            if (display != null) {
-                mapOf("display_name" to kotlinx.serialization.json.JsonPrimitive(display))
-            } else {
-                emptyMap()
-            }
-            )
+        val extra = buildMap<String, kotlinx.serialization.json.JsonElement> {
+            obj.forEach { (k, v) -> if (k != "id") put(k, v) }
+            if (display != null) put("display_name", kotlinx.serialization.json.JsonPrimitive(display))
+        }
         ModelEntry(id = id, extra = extra)
+    }.let { entries ->
+        if (order == null) entries else entries.sortedBy {
+            order[it.id] ?: Int.MAX_VALUE
+        }
     }
 }
 

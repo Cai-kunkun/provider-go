@@ -143,13 +143,16 @@ class FreeChannelModelsTest {
     }
 
     @Test
-    fun `minimax reads its models object with short display names`() = withClient { client ->
+    fun `minimax reads its nested providers catalog`() = withClient { client ->
         val upstream = MockUpstream()
-        // The object key is the long id; the entry's `name` is the short name.
+        // The catalog is nested under providers[providerId=minimax].config; the
+        // obvious `root.models` guess yields an empty catalog.
         val listing = """
-            {"models":{
-              "MiniMax-M3.1-Flash-Preview":{"name":"M3.1-Flash-Preview","limit":{"context":512000}},
-              "MiniMax-M3":{"name":"M3","limit":{"context":1000000}}}}
+            {"providers":[{"providerId":"minimax","config":{
+              "models":{
+                "MiniMax-M3.1-Flash-Preview":{"name":"M3.1-Flash-Preview","limit":{"context":512000}},
+                "MiniMax-M3":{"name":"M3","limit":{"context":1000000}}},
+              "model_order":["MiniMax-M3","MiniMax-M3.1-Flash-Preview"]}}]}
         """.trimIndent()
         val channel = channel(upstream, "minimax", "MiniMax", FreeModelsStyle.MINIMAX_MODELS)
         val base = startGateway(
@@ -161,8 +164,33 @@ class FreeChannelModelsTest {
         val body = client.get("$base/v1/models").bodyAsText()
         assertTrue(body.contains("\"MiniMax/MiniMax-M3.1-Flash-Preview\""), body)
         assertTrue(body.contains("\"MiniMax/MiniMax-M3\""), body)
-        // The short name is preserved as a separate field rather than replacing id.
+        // The short display name is preserved rather than replacing the id.
         assertTrue(body.contains("M3.1-Flash-Preview"), body)
+        // `model_order` puts MiniMax-M3 first.
+        assertTrue(
+            body.indexOf("MiniMax/MiniMax-M3\"") < body.indexOf("MiniMax/MiniMax-M3.1-Flash-Preview\""),
+            "model_order must be honoured: $body",
+        )
+    }
+
+    @Test
+    fun `minimax ignores a providers entry for another product`() = withClient { client ->
+        val upstream = MockUpstream()
+        val listing = """
+            {"providers":[
+              {"providerId":"other","config":{"models":{"Other-Model":{}}}},
+              {"providerId":"minimax","config":{"models":{"MiniMax-M3":{}}}}]}
+        """.trimIndent()
+        val channel = channel(upstream, "minimax", "MiniMax", FreeModelsStyle.MINIMAX_MODELS)
+        val base = startGateway(
+            upstream,
+            channel,
+            encodeFreeCredential(FreeCredential(accessToken = "mmoat_x")),
+            listing,
+        )
+        val body = client.get("$base/v1/models").bodyAsText()
+        assertTrue(body.contains("\"MiniMax/MiniMax-M3\""), body)
+        assertTrue(!body.contains("Other-Model"), body)
     }
 
     @Test
