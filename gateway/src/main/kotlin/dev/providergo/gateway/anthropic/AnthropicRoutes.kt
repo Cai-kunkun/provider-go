@@ -1,6 +1,7 @@
 package dev.providergo.gateway.anthropic
 
 import dev.providergo.core.wire.AnthropicClientAdapter
+import dev.providergo.gateway.receiveBodyText
 import dev.providergo.gateway.proxy.Attempt
 import dev.providergo.gateway.proxy.ExecuteResult
 import dev.providergo.gateway.proxy.PlanResult
@@ -49,7 +50,7 @@ public class AnthropicRoutes(
 
     /** Handles one Messages request. */
     public suspend fun handle(call: ApplicationCall, snapshot: RoutingSnapshot) {
-        val rawBody = call.receiveText()
+        val rawBody = call.receiveBodyText() ?: return
         val body = runCatching { json.parseToJsonElement(rawBody).jsonObject }.getOrNull()
         if (body == null) {
             writeAnthropicError(call, 400, "invalid_request_error", "Request body must be a JSON object")
@@ -83,12 +84,25 @@ public class AnthropicRoutes(
             engine.execute(openAiBody, attempts, isStream) { response ->
                 when (response) {
                     is UpstreamResponse.Buffered -> {
-                        val translated = translateBuffered(response.body, displayModel)
-                        call.respondText(
-                            translated,
-                            ContentType.Application.Json,
-                            HttpStatusCode.OK,
-                        )
+                        // A non-2xx answer reaches this branch only when the
+                        // engine classified it as non-retryable (400/404/422),
+                        // so its status is meaningful and must not be flattened
+                        // to 200 — the client would see a successful empty
+                        // message instead of the vendor's complaint.
+                        if (response.status !in 200..299) {
+                            call.respondText(
+                                AnthropicClientAdapter.errorToAnthropic(response.status, response.body),
+                                ContentType.Application.Json,
+                                HttpStatusCode.fromValue(response.status),
+                            )
+                        } else {
+                            val translated = translateBuffered(response.body, displayModel)
+                            call.respondText(
+                                translated,
+                                ContentType.Application.Json,
+                                HttpStatusCode.OK,
+                            )
+                        }
                     }
                     is UpstreamResponse.Streaming -> {
                         // The upstream answered SSE. Stream the translation so the
@@ -103,10 +117,23 @@ public class AnthropicRoutes(
                             // OpenAI chunks, so feeding it straight to the
                             // Anthropic translator would yield no content.
                             val vendor = response.transform
+                            var failed = false
                             forEachSseLine(response.channel) { line ->
+                                if (failed) return@forEachSseLine
                                 val chunks = vendor?.onLine(line) ?: line
                                 if (chunks.isEmpty()) return@forEachSseLine
                                 chunks.lineSequence().forEach { chunkLine ->
+                                    if (failed) return@forEach
+                                    // A vendor reports failure in-band on an
+                                    // HTTP 200 stream; relaying it as a normal
+                                    // finish would show an empty answer.
+                                    val streamError = streamErrorEvent(chunkLine)
+                                    if (streamError != null) {
+                                        write(streamError.toByteArray(Charsets.UTF_8))
+                                        flush()
+                                        failed = true
+                                        return@forEach
+                                    }
                                     val events = translator.onLine(chunkLine)
                                     if (events.isNotEmpty()) {
                                         write(events.toByteArray(Charsets.UTF_8))
@@ -114,19 +141,21 @@ public class AnthropicRoutes(
                                     }
                                 }
                             }
-                            vendor?.finish()?.takeIf { it.isNotEmpty() }?.let { tail ->
-                                tail.lineSequence().forEach { chunkLine ->
-                                    val events = translator.onLine(chunkLine)
-                                    if (events.isNotEmpty()) {
-                                        write(events.toByteArray(Charsets.UTF_8))
-                                        flush()
+                            if (!failed) {
+                                vendor?.finish()?.takeIf { it.isNotEmpty() }?.let { tail ->
+                                    tail.lineSequence().forEach { chunkLine ->
+                                        val events = translator.onLine(chunkLine)
+                                        if (events.isNotEmpty()) {
+                                            write(events.toByteArray(Charsets.UTF_8))
+                                            flush()
+                                        }
                                     }
                                 }
-                            }
-                            val tail = translator.finish()
-                            if (tail.isNotEmpty()) {
-                                write(tail.toByteArray(Charsets.UTF_8))
-                                flush()
+                                val tail = translator.finish()
+                                if (tail.isNotEmpty()) {
+                                    write(tail.toByteArray(Charsets.UTF_8))
+                                    flush()
+                                }
                             }
                         }
                     }
@@ -165,6 +194,28 @@ public class AnthropicRoutes(
         return AnthropicClientAdapter.responseToAnthropic(root, model).toString()
     }
 
+    /**
+     * Turns an in-band error chunk into an Anthropic `error` event.
+     *
+     * A vendor may answer HTTP 200 and then report failure inside the stream;
+     * without this the route would finish cleanly and the client would show an
+     * empty answer with no explanation.
+     */
+    private fun streamErrorEvent(chunkLine: String): String? {
+        val trimmed = chunkLine.trim()
+        if (!trimmed.startsWith("data:")) return null
+        val payload = trimmed.removePrefix("data:").trim()
+        if (payload.isEmpty() || payload == "[DONE]") return null
+        val root = runCatching { json.parseToJsonElement(payload).jsonObject }.getOrNull() ?: return null
+        val error = root["error"] as? JsonObject ?: return null
+        val message = (error["message"] as? JsonPrimitive)?.contentOrNull ?: "Upstream error"
+        val body = AnthropicClientAdapter.errorToAnthropic(
+            502,
+            """{"error":{"message":${quote(message)}}}""",
+        )
+        return "event: error\ndata: $body\n\n"
+    }
+
     private suspend fun writeTranslatedFailure(call: ApplicationCall, result: ExecuteResult.Exhausted) {
         if (call.response.isCommitted) return
         val body = AnthropicClientAdapter.errorToAnthropic(result.status, result.rawBody)
@@ -196,21 +247,16 @@ public class AnthropicRoutes(
      */
     private suspend fun forEachSseLine(channel: ByteReadChannel, onLine: suspend (String) -> Unit) {
         val buffer = ByteArray(BUFFER_SIZE)
-        val pending = StringBuilder()
+        // Split on raw bytes: decoding each read independently would corrupt a
+        // multi-byte character that straddles a read boundary.
+        val splitter = dev.providergo.gateway.ByteLineSplitter()
         while (true) {
             val read = channel.readAvailable(buffer, 0, buffer.size)
             if (read == -1) break
             if (read == 0) continue
-            pending.append(String(buffer, 0, read, Charsets.UTF_8))
-            while (true) {
-                val newline = pending.indexOf('\n')
-                if (newline < 0) break
-                val line = pending.substring(0, newline)
-                pending.delete(0, newline + 1)
-                onLine(line)
-            }
+            for (line in splitter.feed(buffer, 0, read)) onLine(line)
         }
-        if (pending.isNotEmpty()) onLine(pending.toString())
+        splitter.remainder()?.let { onLine(it) }
     }
 
     private companion object {

@@ -9,6 +9,7 @@ import dev.providergo.core.freemodel.FreeCredential
 import dev.providergo.core.settings.AppSettings
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
+import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.preparePost
 import io.ktor.client.request.setBody
@@ -593,10 +594,109 @@ class AnthropicRouteTest {
         assertTrue(out.contains("event: message_stop"), out)
     }
 
+    @Test
+    fun `a non-retryable upstream error keeps its status`() = withClient { client ->
+        // A 400 is not retried, so it reaches the route as a buffered response.
+        // Flattening it to 200 would look like a successful empty answer.
+        val upstream = MockUpstream()
+        upstream.script(
+            MockUpstream.Scripted.Json(
+                400,
+                """{"error":{"type":"invalid_request","message":"context length exceeded"}}""",
+            ),
+        )
+        val base = startGatewayWithProvider(upstream)
+        val response = client.post("$base/anthropic/v1/messages") {
+            contentType(ContentType.Application.Json)
+            setBody("""{"model":"p1/gpt-4o","max_tokens":8,"messages":[{"role":"user","content":"x"}]}""")
+        }
+        assertEquals(HttpStatusCode.BadRequest, response.status)
+        val body = parse(response.bodyAsText())
+        assertEquals("error", body["type"]!!.jsonPrimitive.content)
+        assertEquals(
+            "context length exceeded",
+            body["error"]!!.jsonObject["message"]!!.jsonPrimitive.content,
+        )
+    }
+
+    @Test
+    fun `a trae in-band error reaches the anthropic client as an error event`() = withClient { client ->
+        // SOLO reports failure inside an HTTP 200 stream. Relaying it as a clean
+        // finish would show an empty answer with no explanation.
+        val upstream = MockUpstream()
+        upstream.script(
+            MockUpstream.Scripted.Sse(
+                listOf(
+                    "event: output\ndata: {\"response\":\"partial\"}\n\n",
+                    "event: error\ndata: {\"code\":4008,\"message\":\"quota exceeded\"}\n\n",
+                ),
+            ),
+        )
+        val channel = dev.providergo.core.freemodel.FreeChannels.TRAE.copy(
+            baseUrl = "http://127.0.0.1:${upstream.port}",
+        )
+        val base = startGateway(
+            upstream = upstream,
+            freeChannels = listOf(channel),
+            secrets = mapOf(
+                credentialAccount(channel) to encodeFreeCredential(
+                    FreeCredential(accessToken = "t", extra = mapOf("uid" to "u")),
+                ),
+            ),
+        )
+        val text = StringBuilder()
+        client.preparePost("$base/anthropic/v1/messages") {
+            contentType(ContentType.Application.Json)
+            setBody(
+                """{"model":"TRAE/glm-5.2","max_tokens":16,"stream":true,
+                    "messages":[{"role":"user","content":"hi"}]}""",
+            )
+        }.execute { response ->
+            val body = response.bodyAsChannel()
+            val buffer = ByteArray(256)
+            while (true) {
+                val read = body.readAvailable(buffer, 0, buffer.size)
+                if (read == -1) break
+                if (read > 0) text.append(String(buffer, 0, read))
+            }
+        }
+        val out = text.toString()
+        assertTrue(out.contains("event: error"), out)
+        assertTrue(out.contains("quota exceeded"), out)
+        // A failed stream must not also claim a clean stop.
+        assertTrue(!out.contains("event: message_stop"), out)
+    }
+
+    @Test
+    fun `a gateway bound beyond loopback requires the token on proxy routes`() = withClient { client ->
+        // The bind host is what decides this: an open 0.0.0.0 gateway would
+        // otherwise let anyone on the network spend the user's keys.
+        val upstream = MockUpstream()
+        val base = startGatewayWithProvider(upstream, host = "0.0.0.0")
+
+        val denied = client.post("$base/v1/chat/completions") {
+            contentType(ContentType.Application.Json)
+            setBody("""{"model":"p1/gpt-4o","messages":[{"role":"user","content":"x"}]}""")
+        }
+        assertEquals(HttpStatusCode.Unauthorized, denied.status)
+        assertEquals(0, upstream.count())
+
+        val allowed = client.post("$base/v1/chat/completions") {
+            header("Authorization", "Bearer test-token")
+            contentType(ContentType.Application.Json)
+            setBody("""{"model":"p1/gpt-4o","messages":[{"role":"user","content":"x"}]}""")
+        }
+        assertEquals(HttpStatusCode.OK, allowed.status)
+        assertEquals(1, upstream.count())
+    }
+
     // ---- helpers ----
 
     /** Starts the gateway with one ordinary OpenAI provider at the mock. */
-    private suspend fun startGatewayWithProvider(upstream: MockUpstream): String {
+    private suspend fun startGatewayWithProvider(
+        upstream: MockUpstream,
+        host: String = "127.0.0.1",
+    ): String {
         mocks += upstream
         val store = InMemoryCredentialStore()
         val providerId = "p1"
@@ -624,7 +724,7 @@ class AnthropicRouteTest {
             snapshotProvider = dev.providergo.gateway.proxy.StaticSnapshotProvider(snapshot),
             credentials = store,
             credentialService = CREDENTIAL_SERVICE,
-            instance = InstanceInfo("127.0.0.1", 0, "test-token", 1, "test"),
+            instance = InstanceInfo(host, 0, "test-token", 1, "test"),
             settings = { settings },
             startedAtMillis = startedAt,
         )

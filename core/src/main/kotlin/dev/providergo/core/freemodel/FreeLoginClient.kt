@@ -47,8 +47,38 @@ public class PendingLogin internal constructor(
     public val isQrCode: Boolean = false,
 )
 
+/**
+ * Why a sign-in failed, in terms the UI can localise.
+ *
+ * The message carries vendor-specific detail and may be in the vendor's own
+ * language; [kind] is the part every locale can render.
+ */
+public enum class LoginFailure {
+    /** The flow expired before the user finished. */
+    TIMEOUT,
+
+    /** The user cancelled. */
+    CANCELLED,
+
+    /** The login service could not be reached. */
+    CONNECT,
+
+    /** The service answered with an error status. */
+    HTTP,
+
+    /** The channel has no login flow this build implements. */
+    UNSUPPORTED,
+
+    /** The flow ran but the vendor's answer was unusable. */
+    UPSTREAM,
+}
+
 /** A login (or credential-refresh) failure with a user-presentable message. */
-public class FreeLoginException(message: String, cause: Throwable? = null) : Exception(message, cause)
+public class FreeLoginException(
+    message: String,
+    cause: Throwable? = null,
+    public val kind: LoginFailure = LoginFailure.UPSTREAM,
+) : Exception(message, cause)
 
 /**
  * The device-code logins provider-go supports.
@@ -82,7 +112,7 @@ public class FreeLoginClient(
         FreeChannels.LOOMY.id -> throw FreeLoginException(
             "Loomy 的登录需要在界面上填写手机号与短信验证码",
         )
-        else -> throw FreeLoginException("${channel.name} has no supported login flow")
+        else -> throw FreeLoginException("${channel.name} has no supported login flow", kind = LoginFailure.UNSUPPORTED)
     }
 
     /**
@@ -106,7 +136,7 @@ public class FreeLoginClient(
             bodyText,
             loomyHeaders("POST", "/login/phone/sendMsgCode", bodyText),
         )
-        if (status !in 200..299) throw FreeLoginException("Loomy 发送验证码失败（HTTP $status）")
+        if (status !in 200..299) throw FreeLoginException("Loomy 发送验证码失败（HTTP $status）", kind = LoginFailure.HTTP)
         requireLoomyOk(response)
         val data = response.objectOrNull("data")
         return data?.string("msgid")?.takeIf { it.isNotBlank() }
@@ -131,7 +161,7 @@ public class FreeLoginClient(
             bodyText,
             loomyHeaders("POST", "/login/phone/checkCode", bodyText),
         )
-        if (status !in 200..299) throw FreeLoginException("Loomy 登录失败（HTTP $status）")
+        if (status !in 200..299) throw FreeLoginException("Loomy 登录失败（HTTP $status）", kind = LoginFailure.HTTP)
         requireLoomyOk(response)
         val data = response.objectOrNull("data")
         val session = data?.string("session")?.takeIf { it.isNotBlank() }
@@ -174,7 +204,7 @@ public class FreeLoginClient(
             poll = {
                 var failures = 0
                 while (System.currentTimeMillis() < deadline) {
-                    if (cancelled) throw FreeLoginException("登录已取消")
+                    if (cancelled) throw FreeLoginException("登录已取消", kind = LoginFailure.CANCELLED)
                     val (status, body) = try {
                         postFormForStatus(
                             "$workOsBase/user_management/authenticate",
@@ -187,7 +217,7 @@ public class FreeLoginClient(
                     } catch (error: FreeLoginException) {
                         failures++
                         if (failures >= MAX_POLL_FAILURES) {
-                            throw FreeLoginException("无法连接 Cline 登录服务：${error.message}", error)
+                            throw FreeLoginException("无法连接 Cline 登录服务：${error.message}", error, LoginFailure.CONNECT)
                         }
                         delay(intervalMs)
                         continue
@@ -218,7 +248,7 @@ public class FreeLoginClient(
                         )
                     }
                 }
-                throw FreeLoginException("登录等待已超时，请重新发起登录")
+                throw FreeLoginException("登录等待已超时，请重新发起登录", kind = LoginFailure.TIMEOUT)
             },
             cancel = { cancelled = true },
         )
@@ -240,7 +270,7 @@ public class FreeLoginClient(
             headers = FreeChannels.CLINE.headers,
         )
         if (status !in 200..299) {
-            throw FreeLoginException("Cline token 注册失败（HTTP $status）")
+            throw FreeLoginException("Cline token 注册失败（HTTP $status）", kind = LoginFailure.HTTP)
         }
         // The response is enveloped as {success, data}, and its fields are
         // camelCase; both spellings are accepted so an upstream rename does not
@@ -323,7 +353,7 @@ public class FreeLoginClient(
                 } catch (error: FreeLoginException) {
                     throw error
                 } catch (error: Exception) {
-                    throw FreeLoginException("LobsterAI 登录失败：${error.message}", error)
+                    throw FreeLoginException("LobsterAI 登录失败：${error.message}", error, LoginFailure.CONNECT)
                 }
             },
             cancel = {
@@ -354,7 +384,7 @@ public class FreeLoginClient(
             body,
             mapOf("User-Agent" to "LobsterAI/0.1.0", "Content-Type" to "application/json"),
         )
-        if (status !in 200..299) throw FreeLoginException("LobsterAI 换取凭据失败（HTTP $status）")
+        if (status !in 200..299) throw FreeLoginException("LobsterAI 换取凭据失败（HTTP $status）", kind = LoginFailure.HTTP)
         // The token payload is `data`, with the display name under `data.user`.
         val data = response.objectOrNull("data") ?: response
         val access = data.string("accessToken") ?: data.string("access_token")
@@ -450,11 +480,11 @@ public class FreeLoginClient(
                                 expiresAtMillis = jwtExpiryMillis(token),
                             )
                         }
-                        "canceled" -> throw FreeLoginException("扫码登录已取消")
+                        "canceled" -> throw FreeLoginException("扫码登录已取消", kind = LoginFailure.CANCELLED)
                         else -> continue
                     }
                 }
-                throw FreeLoginException("扫码登录超时，请重新发起")
+                throw FreeLoginException("扫码登录超时，请重新发起", kind = LoginFailure.TIMEOUT)
             },
             cancel = { },
         )
@@ -488,7 +518,7 @@ public class FreeLoginClient(
             buildJsonObject { put("provider", JsonPrimitive("bigmodel")) },
             zcodeHeaders(flowSecret),
         )
-        if (status !in 200..299) throw FreeLoginException("ZCode 授权初始化失败（HTTP $status）")
+        if (status !in 200..299) throw FreeLoginException("ZCode 授权初始化失败（HTTP $status）", kind = LoginFailure.HTTP)
 
         val data = init.objectOrNull("data")
             ?: throw FreeLoginException("ZCode 授权初始化响应缺少 data")
@@ -578,7 +608,7 @@ public class FreeLoginClient(
                         else -> continue
                     }
                 }
-                throw FreeLoginException("ZCode 授权超时，请重新发起")
+                throw FreeLoginException("ZCode 授权超时，请重新发起", kind = LoginFailure.TIMEOUT)
             },
             cancel = { },
         )
@@ -612,7 +642,7 @@ public class FreeLoginClient(
                 "code_challenge_method" to "S256",
             ),
         )
-        if (status !in 200..299) throw FreeLoginException("MiniMax 设备授权失败（HTTP $status）")
+        if (status !in 200..299) throw FreeLoginException("MiniMax 设备授权失败（HTTP $status）", kind = LoginFailure.HTTP)
 
         val deviceCode = device.string("device_code")?.takeIf { it.isNotBlank() }
             ?: throw FreeLoginException("MiniMax 设备授权响应缺少 device_code")
@@ -674,7 +704,7 @@ public class FreeLoginClient(
                         accountLabel = null,
                     )
                 }
-                throw FreeLoginException("MiniMax 授权超时，请重新发起")
+                throw FreeLoginException("MiniMax 授权超时，请重新发起", kind = LoginFailure.TIMEOUT)
             },
             cancel = { },
         )
@@ -704,7 +734,15 @@ public class FreeLoginClient(
         }.getOrElse {
             java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))
         }
-        val callbackUrl = "http://127.0.0.1:${server.localPort}/authorize"
+        // A per-flow nonce in the callback path is what makes the callback
+        // trustworthy: without it any local process (or a page the user visits
+        // while the dialog is open) could post its own token to the loopback
+        // port and have it stored as the user's credential.
+        val nonce = java.security.SecureRandom()
+            .let { random -> ByteArray(16).also(random::nextBytes) }
+            .joinToString("") { "%02x".format(it) }
+        val callbackPath = "/authorize/$nonce"
+        val callbackUrl = "http://127.0.0.1:${server.localPort}$callbackPath"
 
         val loginUrl = "$TRAE_CONSOLE/authorization?" + listOf(
             "login_version" to "1",
@@ -735,7 +773,7 @@ public class FreeLoginClient(
             expiresAtMillis = deadline,
             poll = {
                 try {
-                    val query = awaitTraeCallback(server, deadline)
+                    val query = awaitTraeCallback(server, deadline, callbackPath)
                     val refreshToken = query["refreshToken"].orEmpty()
                     val userJwt = query["userJwt"]?.let { decodeJsonParam(it) }
                     val jwtToken = userJwt?.string("Token").orEmpty()
@@ -757,7 +795,7 @@ public class FreeLoginClient(
                             mapOf("User-Agent" to "Trae/0.1.52"),
                         )
                         if (status !in 200..299) {
-                            throw FreeLoginException("TRAE 换取凭据失败（HTTP $status）")
+                            throw FreeLoginException("TRAE 换取凭据失败（HTTP $status）", kind = LoginFailure.HTTP)
                         }
                         val result = exchange.objectOrNull("Result") ?: exchange.objectOrNull("result")
                             ?: throw FreeLoginException("TRAE 换取凭据响应缺少 Result")
@@ -791,45 +829,92 @@ public class FreeLoginClient(
     }
 
     /**
-     * Waits for the TRAE callback and returns its decoded query parameters.
+     * Waits for the TRAE callback at [expectedPath] and returns its query
+     * parameters.
      *
-     * Answers the browser with a small page so the outcome is visible and the
-     * tab can be closed.
+     * Only a request to the exact nonce-bearing path, carrying a token, is
+     * accepted. Anything else is answered with an error and ignored, so a stray
+     * request (a favicon probe, a port scan, another page posting a token) can
+     * neither consume the single callback nor inject a credential.
+     *
+     * Every accepted socket also gets a read timeout and a header-line cap: a
+     * client that connects and never finishes its headers would otherwise block
+     * this coroutine until the process exits.
      */
     private suspend fun awaitTraeCallback(
         server: java.net.ServerSocket,
         deadline: Long,
+        expectedPath: String,
     ): Map<String, String> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         while (System.currentTimeMillis() < deadline) {
             server.soTimeout = 1_000
             val socket = runCatching { server.accept() }.getOrNull() ?: continue
             socket.use { client ->
-                val reader = java.io.BufferedReader(
-                    java.io.InputStreamReader(client.getInputStream(), Charsets.ISO_8859_1),
-                )
-                val requestLine = reader.readLine().orEmpty()
-                // Drain the headers so the browser's request is complete.
-                while (true) {
-                    val line = reader.readLine() ?: break
+                // `accept()` inherits no timeout; without this a stalled client
+                // holds the loop forever.
+                client.soTimeout = 3_000
+                val reader = runCatching {
+                    java.io.BufferedReader(
+                        java.io.InputStreamReader(client.getInputStream(), Charsets.ISO_8859_1),
+                    )
+                }.getOrNull() ?: return@use
+                val requestLine = runCatching { reader.readLine() }.getOrNull().orEmpty()
+                // Drain the headers so the browser's request is complete, with a
+                // cap so a header flood cannot spin here.
+                var headerLines = 0
+                while (headerLines < MAX_CALLBACK_HEADER_LINES) {
+                    val line = runCatching { reader.readLine() }.getOrNull() ?: break
                     if (line.isEmpty()) break
+                    headerLines++
                 }
+                if (headerLines >= MAX_CALLBACK_HEADER_LINES) {
+                    respond(client, 400, "Bad Request", "Too many headers.")
+                    return@use
+                }
+
                 val target = requestLine.split(' ').getOrNull(1).orEmpty()
+                val path = target.substringBefore('?')
                 val query = if ('?' in target) target.substringAfter('?') else ""
                 val params = parseQuery(query)
-                // The vendor page is only satisfied once the callback answers.
-                val body = "<html><body style=\"font-family:sans-serif;padding:40px\">" +
-                    "<h2>TRAE 登录完成</h2><p>可以关闭此页面，回到 provider-go。</p></body></html>"
-                val bytes = body.toByteArray(Charsets.UTF_8)
-                client.getOutputStream().write(
-                    ("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n" +
-                        "Content-Length: ${bytes.size}\r\nConnection: close\r\n\r\n").toByteArray(),
+
+                // The nonce is the whole point: a request without it did not
+                // come from the flow this app started.
+                if (path != expectedPath) {
+                    respond(client, 404, "Not Found", "Unknown callback.")
+                    return@use
+                }
+                // A callback with no token is not a completion (the vendor page
+                // may probe or redirect without parameters); keep waiting.
+                val hasToken = params["refreshToken"].orEmpty().isNotEmpty() ||
+                    params["userJwt"].orEmpty().isNotEmpty()
+                if (!hasToken) {
+                    respond(client, 400, "Bad Request", "Missing token in callback.")
+                    return@use
+                }
+                respond(
+                    client,
+                    200,
+                    "OK",
+                    "<h2>TRAE 登录完成</h2><p>可以关闭此页面，回到 provider-go。</p>",
                 )
-                client.getOutputStream().write(bytes)
-                client.getOutputStream().flush()
                 return@withContext params
             }
         }
-        throw FreeLoginException("TRAE 登录超时，请重新发起")
+        throw FreeLoginException("TRAE 登录超时，请重新发起", kind = LoginFailure.TIMEOUT)
+    }
+
+    /** Writes a minimal HTTP response so the browser tab can settle. */
+    private fun respond(client: java.net.Socket, status: Int, reason: String, message: String) {
+        val body = "<html><body style=\"font-family:sans-serif;padding:40px\">$message</body></html>"
+        val bytes = body.toByteArray(Charsets.UTF_8)
+        runCatching {
+            client.getOutputStream().write(
+                ("HTTP/1.1 $status $reason\r\nContent-Type: text/html; charset=utf-8\r\n" +
+                    "Content-Length: ${bytes.size}\r\nConnection: close\r\n\r\n").toByteArray(),
+            )
+            client.getOutputStream().write(bytes)
+            client.getOutputStream().flush()
+        }
     }
 
     /** Decodes a double-encoded JSON query parameter (TRAE sends non-ASCII twice). */
@@ -852,7 +937,7 @@ public class FreeLoginClient(
             }
             response.status.value to response.bodyAsText()
         } catch (error: Exception) {
-            throw FreeLoginException("无法连接登录端点：${error.message}", error)
+            throw FreeLoginException("无法连接登录端点：${error.message}", error, LoginFailure.CONNECT)
         }
         return status to parseObject(text)
     }
@@ -871,7 +956,7 @@ public class FreeLoginClient(
             }
             response.status.value to response.bodyAsText()
         } catch (error: Exception) {
-            throw FreeLoginException("无法连接登录端点：${error.message}", error)
+            throw FreeLoginException("无法连接登录端点：${error.message}", error, LoginFailure.CONNECT)
         }
         return status to parseObject(text)
     }
@@ -887,7 +972,7 @@ public class FreeLoginClient(
             }
             response.status.value to response.bodyAsText()
         } catch (error: Exception) {
-            throw FreeLoginException("无法连接登录端点：${error.message}", error)
+            throw FreeLoginException("无法连接登录端点：${error.message}", error, LoginFailure.CONNECT)
         }
         return status to parseObject(text)
     }
@@ -911,7 +996,7 @@ public class FreeLoginClient(
             }
             response.status.value to response.bodyAsText()
         } catch (error: Exception) {
-            throw FreeLoginException("无法连接登录端点：${error.message}", error)
+            throw FreeLoginException("无法连接登录端点：${error.message}", error, LoginFailure.CONNECT)
         }
         return status to parseObject(text)
     }
@@ -1002,6 +1087,9 @@ public class FreeLoginClient(
 
         /** The console flow's own budget, matching the vendor client. */
         const val TRAE_LOGIN_TIMEOUT_MS = 600_000L
+
+        /** Cap on request headers a callback connection may send. */
+        const val MAX_CALLBACK_HEADER_LINES = 100
 
         fun defaultClient() = HttpClient(CIO) {
             expectSuccess = false

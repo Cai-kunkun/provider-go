@@ -117,6 +117,18 @@ public fun Application.installGateway(deps: GatewayDependencies) {
         },
     )
 
+    // Proxied requests spend the user's own provider keys and free-channel
+    // accounts. On loopback that is fine (the only caller is the user's own
+    // machine); bound to a LAN address it is not, so the instance token becomes
+    // mandatory to keep an open gateway from being a free proxy for the network.
+    val requireProxyAuth = !isLoopbackHost(deps.instance.host)
+    if (requireProxyAuth) {
+        log.warn(
+            "Gateway bound to {}; proxy routes now require the instance bearer token",
+            deps.instance.host,
+        )
+    }
+
     routing {
         get("/health") {
             call.respond(
@@ -130,10 +142,12 @@ public fun Application.installGateway(deps: GatewayDependencies) {
         }
 
         post("/v1/chat/completions") {
+            if (!authorized(call, management, requireProxyAuth)) return@post
             handleChatCompletions(call, deps, responder, json, log)
         }
 
         get("/v1/models") {
+            if (!authorized(call, management, requireProxyAuth)) return@get
             handleListModels(call, deps, httpClient, json, log)
         }
 
@@ -142,13 +156,16 @@ public fun Application.installGateway(deps: GatewayDependencies) {
         // a `base_url` ending in `/anthropic` produces `.../anthropic/v1/messages`,
         // while one already ending in `/v1` produces `.../anthropic/messages`.
         post("/anthropic/v1/messages") {
+            if (!authorized(call, management, requireProxyAuth)) return@post
             anthropicRoutes.handle(call, deps.snapshotProvider.snapshot())
         }
         post("/anthropic/messages") {
+            if (!authorized(call, management, requireProxyAuth)) return@post
             anthropicRoutes.handle(call, deps.snapshotProvider.snapshot())
         }
         // A few SDK versions probe this before the first call.
         get("/anthropic/v1/models") {
+            if (!authorized(call, management, requireProxyAuth)) return@get
             handleListModels(call, deps, httpClient, json, log)
         }
 
@@ -162,6 +179,31 @@ public fun Application.installGateway(deps: GatewayDependencies) {
     }
 }
 
+/**
+ * Whether [host] is reachable only from this machine.
+ *
+ * `0.0.0.0` and `::` bind every interface and are deliberately **not** loopback:
+ * they are the cases where the proxy must demand a token.
+ */
+private fun isLoopbackHost(host: String): Boolean {
+    val normalized = host.trim().lowercase()
+    return normalized == "localhost" ||
+        normalized == "::1" ||
+        normalized == "0:0:0:0:0:0:0:1" ||
+        normalized.startsWith("127.")
+}
+
+/** Answers 401 when the route needs a token and the caller did not present one. */
+private suspend fun authorized(
+    call: io.ktor.server.application.ApplicationCall,
+    management: ManagementApi,
+    required: Boolean,
+): Boolean {
+    if (!required || management.isAuthorized(call)) return true
+    call.respond(HttpStatusCode.Unauthorized, mapOf("error" to "unauthorized"))
+    return false
+}
+
 private suspend fun handleChatCompletions(
     call: io.ktor.server.application.ApplicationCall,
     deps: GatewayDependencies,
@@ -169,7 +211,7 @@ private suspend fun handleChatCompletions(
     json: Json,
     log: org.slf4j.Logger,
 ) {
-    val rawBody = call.receiveText()
+    val rawBody = call.receiveBodyText() ?: return
     val body = runCatching { json.parseToJsonElement(rawBody).jsonObject }.getOrNull()
     if (body == null) {
         call.respondText(

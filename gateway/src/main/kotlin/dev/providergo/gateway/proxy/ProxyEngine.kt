@@ -363,7 +363,24 @@ public class ProxyEngine(
                     ),
                 )
             } else {
-                val body = dev.providergo.core.wire.TraeWire.accumulate(response.bodyAsText(), model)
+                val raw = response.bodyAsText()
+                // A vendor can report failure in-band on an HTTP 200 stream;
+                // folding that into a completion would hand the client an empty
+                // successful answer.
+                val error = dev.providergo.core.wire.TraeWire.firstError(raw)
+                if (error != null) {
+                    val (code, message) = error
+                    relay(
+                        UpstreamResponse.Buffered(
+                            status = 502,
+                            contentType = ContentType.Application.Json.toString(),
+                            body = """{"error":{"type":"upstream_error","message":${quoteJson(message)}""" +
+                                (code?.let { ""","code":$it""" } ?: "") + "}}",
+                        ),
+                    )
+                    return
+                }
+                val body = dev.providergo.core.wire.TraeWire.accumulate(raw, model)
                 relay(
                     UpstreamResponse.Buffered(
                         status = response.status.value,
@@ -467,6 +484,10 @@ public class ProxyEngine(
 
     private fun upstreamErrorBody(kind: FailureKind): String =
         """{"error":{"type":"upstream_error","code":"${kind.name.lowercase()}","message":"Could not reach the upstream provider"}}"""
+
+    /** Escapes a string for embedding in a JSON body. */
+    private fun quoteJson(value: String): String =
+        "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n") + "\""
 }
 
 /** Wraps a client-side write failure so it is not mistaken for an upstream error. */

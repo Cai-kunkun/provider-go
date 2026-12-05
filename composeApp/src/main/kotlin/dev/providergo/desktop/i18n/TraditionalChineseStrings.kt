@@ -228,6 +228,11 @@ internal object TraditionalChineseStrings : Strings {
     override val freeLoginCode = "如被要求，請輸入此驗證碼：{code}"
     override val freeLoginReopen = "重新開啟頁面"
     override val freeLoginExpiresIn = "請在 {minutes} 分鐘內完成，逾時需要重新發起。"
+    override val freeLoginErrorTimeout = "登入已逾時，請重新發起。"
+    override val freeLoginErrorCancelled = "已取消登入。"
+    override val freeLoginErrorConnect = "無法連線登入服務，請檢查網路後重試。"
+    override val freeLoginErrorHttp = "登入服務拒絕了請求，請稍後重試。"
+    override val freeLoginErrorUnsupported = "此版本沒有該渠道的登入流程。"
 
     override val validationRequired = "此欄位為必填"
 }

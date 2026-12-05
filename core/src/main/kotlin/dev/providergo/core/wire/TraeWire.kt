@@ -329,6 +329,32 @@ public object TraeWire {
     }
 
     /**
+     * Returns the first in-band error in a SOLO stream, if any.
+     *
+     * SOLO reports quota and model errors as `event: error` inside an otherwise
+     * successful HTTP 200, so a caller that only checks the status would report
+     * an empty answer instead of the failure.
+     *
+     * @return the vendor code (when present) and message, or `null`.
+     */
+    public fun firstError(sseBody: String): Pair<Int?, String>? {
+        var event: String? = null
+        sseBody.lineSequence().forEach { line ->
+            val trimmed = line.trim()
+            when {
+                trimmed.startsWith("event:") -> event = trimmed.removePrefix("event:").trim()
+                trimmed.startsWith("data:") && event == "error" -> {
+                    val root = runCatching {
+                        Json.parseToJsonElement(trimmed.removePrefix("data:").trim()).jsonObject
+                    }.getOrNull() ?: return@forEach
+                    return root.int("code") to (root.str("message") ?: "TRAE stream error")
+                }
+            }
+        }
+        return null
+    }
+
+    /**
      * Folds a whole SOLO SSE body into one OpenAI chat completion.
      *
      * Used when the client asked for a non-streaming answer: SOLO has no

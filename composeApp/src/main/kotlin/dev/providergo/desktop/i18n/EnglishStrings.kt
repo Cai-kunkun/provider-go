@@ -232,6 +232,11 @@ internal object EnglishStrings : Strings {
     override val freeLoginCode = "If asked, enter this code: {code}"
     override val freeLoginReopen = "Open the page again"
     override val freeLoginExpiresIn = "Complete this within {minutes} minutes; the flow expires and must be restarted."
+    override val freeLoginErrorTimeout = "The sign-in flow expired. Please start again."
+    override val freeLoginErrorCancelled = "Sign-in was cancelled."
+    override val freeLoginErrorConnect = "Could not reach the sign-in service. Check your connection and try again."
+    override val freeLoginErrorHttp = "The sign-in service refused the request. Please try again later."
+    override val freeLoginErrorUnsupported = "This build has no sign-in flow for this channel."
 
     override val validationRequired = "This field is required"
 }

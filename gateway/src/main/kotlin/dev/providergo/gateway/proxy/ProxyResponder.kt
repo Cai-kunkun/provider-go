@@ -128,17 +128,15 @@ public class ProxyResponder(
         sink: java.io.OutputStream,
     ) {
         val buffer = ByteArray(BUFFER_SIZE)
-        val pending = StringBuilder()
+        // Lines are split on raw bytes: decoding each read independently would
+        // corrupt a multi-byte character straddling a read boundary, and the
+        // mangled payload would silently drop the event.
+        val splitter = dev.providergo.gateway.ByteLineSplitter()
         while (true) {
             val read = source.readAvailable(buffer, 0, buffer.size)
             if (read == -1) break
             if (read <= 0) continue
-            pending.append(String(buffer, 0, read, Charsets.UTF_8))
-            while (true) {
-                val newline = pending.indexOf('\n')
-                if (newline < 0) break
-                val line = pending.substring(0, newline)
-                pending.delete(0, newline + 1)
+            for (line in splitter.feed(buffer, 0, read)) {
                 val out = transform.onLine(line)
                 if (out.isNotEmpty()) {
                     sink.write(out.toByteArray(Charsets.UTF_8))
@@ -146,8 +144,8 @@ public class ProxyResponder(
                 }
             }
         }
-        if (pending.isNotEmpty()) {
-            val out = transform.onLine(pending.toString())
+        splitter.remainder()?.let { tail ->
+            val out = transform.onLine(tail)
             if (out.isNotEmpty()) {
                 sink.write(out.toByteArray(Charsets.UTF_8))
                 sink.flush()

@@ -334,6 +334,24 @@ class AnthropicWireTest {
     }
 
     @Test
+    fun `the completion token count survives the stream`() {
+        // The output count is only known at message_delta; if it is not emitted
+        // there, every client reports zero completion tokens.
+        val translator = AnthropicUpstreamAdapter.StreamTranslator("m")
+        val out = StringBuilder()
+        listOf(
+            """data: {"type":"message_start","message":{"usage":{"input_tokens":5}}}""",
+            """data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}""",
+            """data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":42}}""",
+            """data: {"type":"message_stop"}""",
+        ).forEach { out.append(translator.onLine(it)) }
+        out.append(translator.finish())
+        val text = out.toString()
+        assertTrue(text.contains("\"completion_tokens\":42"), text)
+        assertTrue(text.contains("\"prompt_tokens\":5"), text)
+    }
+
+    @Test
     fun `anthropic thinking deltas become reasoning_content`() {        val translator = AnthropicUpstreamAdapter.StreamTranslator("m")
         val out = StringBuilder()
         listOf(

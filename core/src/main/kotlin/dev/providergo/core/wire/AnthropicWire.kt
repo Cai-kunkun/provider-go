@@ -760,6 +760,7 @@ public object AnthropicUpstreamAdapter {
         private var emittedRole = false
         private var openToolIndex: Int? = null
         private var stopReasonSeen = "end_turn"
+        private var inputTokens = 0
         private var outputTokens = 0
         private var stopped = false
 
@@ -782,6 +783,7 @@ public object AnthropicUpstreamAdapter {
                 "message_start" -> {
                     val message = frame.obj("message")
                     message?.obj("usage")?.int("input_tokens")?.let {
+                        inputTokens = it
                         out.append(usageChunk(it, 0))
                     }
                     out.append(roleChunk())
@@ -872,7 +874,14 @@ public object AnthropicUpstreamAdapter {
                 }
                 "message_delta" -> {
                     frame.obj("delta")?.str("stop_reason")?.let { stopReasonSeen = it }
-                    frame.obj("usage")?.int("output_tokens")?.let { outputTokens = it }
+                    frame.obj("usage")?.int("output_tokens")?.let {
+                        outputTokens = it
+                        // The output count is only known at the end of the
+                        // stream. Emitting it here is what makes the client's
+                        // final usage chunk carry a real completion count
+                        // instead of zero.
+                        out.append(usageChunk(inputTokens, it))
+                    }
                 }
                 "message_stop" -> {
                     out.append(finishChunk(stopReasonSeen))

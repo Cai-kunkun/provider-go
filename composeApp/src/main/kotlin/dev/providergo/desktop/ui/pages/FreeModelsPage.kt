@@ -263,7 +263,9 @@ private fun DeviceLoginDialog(
     val s = strings
     val handler = LocalUriHandler.current
     var pending by remember { mutableStateOf<PendingLogin?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
+    // The typed failure is kept so the message can be localised; the raw
+    // vendor text stays only for the unclassified case.
+    var error by remember { mutableStateOf<FreeLoginException?>(null) }
     var busy by remember { mutableStateOf(false) }
     var finished by remember { mutableStateOf(false) }
     val client = remember { FreeLoginClient() }
@@ -301,16 +303,16 @@ private fun DeviceLoginDialog(
                     } catch (cancelled: kotlinx.coroutines.CancellationException) {
                         throw cancelled
                     } catch (failure: FreeLoginException) {
-                        error = failure.message
+                        error = failure
                     } catch (failure: Exception) {
-                        error = failure.message ?: s.failed
+                        error = FreeLoginException(failure.message ?: s.failed)
                     } finally {
                         busy = false
                     }
                 }
             }
             .onFailure {
-                error = it.message ?: s.failed
+                error = it as? FreeLoginException ?: FreeLoginException(it.message ?: s.failed)
                 busy = false
             }
     }
@@ -362,7 +364,7 @@ private fun DeviceLoginDialog(
                                         msgId = id
                                         state.notify(UiMessage(UiMessage.Kind.INFO, s.freeLoginCodeSent))
                                     }
-                                    .onFailure { error = it.message ?: s.failed }
+                                    .onFailure { error = it as? FreeLoginException ?: FreeLoginException(it.message ?: s.failed) }
                                 sendingCode = false
                             }
                         },
@@ -374,13 +376,16 @@ private fun DeviceLoginDialog(
                                         finished = true
                                         state.notify(UiMessage(UiMessage.Kind.INFO, s.freeSignedIn))
                                     }
-                                    .onFailure { error = it.message ?: s.failed }
+                                    .onFailure { error = it as? FreeLoginException ?: FreeLoginException(it.message ?: s.failed) }
                             }
                         },
                     )
                 }
 
-                pending?.let { started ->
+                // A completed flow must render only the "signed in" line; the
+                // pending block would otherwise keep showing the countdown and
+                // a button that reopens an already-consumed authorize URL.
+                if (!finished) pending?.let { started ->
                     // Several vendor flows expire in minutes (ZCode's is five),
                     // and a late authorization fails at the vendor's callback
                     // with an opaque error. Showing the remaining time turns that
@@ -412,7 +417,11 @@ private fun DeviceLoginDialog(
                 }
 
                 error?.let {
-                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        loginErrorText(it, s),
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
             }
         },
@@ -427,6 +436,23 @@ private fun DeviceLoginDialog(
         },
     )
 }
+
+/**
+ * Renders a sign-in failure in the active locale.
+ *
+ * Vendor detail is only shown when the failure is unclassified: the typed kinds
+ * are the parts every locale can state, and the raw text may be in the vendor's
+ * own language.
+ */
+private fun loginErrorText(failure: FreeLoginException, s: dev.providergo.desktop.i18n.Strings): String =
+    when (failure.kind) {
+        dev.providergo.core.freemodel.LoginFailure.TIMEOUT -> s.freeLoginErrorTimeout
+        dev.providergo.core.freemodel.LoginFailure.CANCELLED -> s.freeLoginErrorCancelled
+        dev.providergo.core.freemodel.LoginFailure.CONNECT -> s.freeLoginErrorConnect
+        dev.providergo.core.freemodel.LoginFailure.HTTP -> s.freeLoginErrorHttp
+        dev.providergo.core.freemodel.LoginFailure.UNSUPPORTED -> s.freeLoginErrorUnsupported
+        dev.providergo.core.freemodel.LoginFailure.UPSTREAM -> failure.message ?: s.failed
+    }
 
 /**
  * A live countdown for a login flow's deadline.

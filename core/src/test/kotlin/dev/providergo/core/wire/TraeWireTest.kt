@@ -161,6 +161,25 @@ class TraeWireTest {
     }
 
     @Test
+    fun `an in-band error is reported by firstError`() {
+        val sse = buildString {
+            append("event: output\n")
+            append("""data: {"response":"partial"}""").append("\n\n")
+            append("event: error\n")
+            append("""data: {"code":4008,"message":"quota exceeded"}""").append("\n\n")
+        }
+        val error = TraeWire.firstError(sse)
+        assertEquals(4008, error?.first)
+        assertEquals("quota exceeded", error?.second)
+    }
+
+    @Test
+    fun `a clean stream has no in-band error`() {
+        val sse = "event: output\ndata: {\"response\":\"ok\"}\n\nevent: done\ndata: {\"finish_reason\":\"stop\"}\n\n"
+        assertEquals(null, TraeWire.firstError(sse))
+    }
+
+    @Test
     fun `a whole solo stream folds into one completion`() {
         val sse = buildString {
             append("event: output\n")

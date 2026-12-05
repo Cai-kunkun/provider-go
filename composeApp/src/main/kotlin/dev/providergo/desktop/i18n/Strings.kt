@@ -73,6 +73,12 @@ internal interface Strings {
     val freeLoginReopen: String
     /** Shown with the remaining minutes; the vendor flow expires quickly. */
     val freeLoginExpiresIn: String
+    /** Localised sign-in failures; the vendor detail stays in [FreeLoginException.message]. */
+    val freeLoginErrorTimeout: String
+    val freeLoginErrorCancelled: String
+    val freeLoginErrorConnect: String
+    val freeLoginErrorHttp: String
+    val freeLoginErrorUnsupported: String
 
     // Overview
     val overviewTitle: String
