@@ -78,7 +78,7 @@ internal fun GatewayPage(
         AppCard(Modifier.fillMaxWidth()) {
             when (gatewayState) {
                 is GatewayState.Running -> {
-                    StatusPill(s.gatewayRuntime, PillTone.OK)
+                    StatusPill(format(s.chipRunning, "url" to gatewayState.info.baseUrl), PillTone.OK)
                     Text(
                         gatewayState.info.baseUrl,
                         style = MaterialTheme.typography.titleMedium,

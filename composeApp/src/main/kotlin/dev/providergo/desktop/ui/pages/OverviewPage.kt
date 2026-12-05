@@ -104,7 +104,7 @@ private fun GatewaySection(gatewayState: GatewayState) {
         AppCard(Modifier.fillMaxWidth()) {
             when (gatewayState) {
                 is GatewayState.Running -> {
-                    StatusPill(s.chipRunning, PillTone.OK)
+                    StatusPill(format(s.chipRunning, "url" to gatewayState.info.baseUrl), PillTone.OK)
                     Text(
                         gatewayState.info.baseUrl,
                         style = MaterialTheme.typography.titleMedium,

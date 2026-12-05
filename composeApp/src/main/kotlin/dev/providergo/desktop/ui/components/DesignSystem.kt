@@ -150,7 +150,7 @@ internal fun StatusPill(text: String, tone: PillTone, modifier: Modifier = Modif
         PillTone.ERROR -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
         PillTone.NEUTRAL -> MaterialTheme.colorScheme.surfaceContainerHighest to MaterialTheme.colorScheme.onSurfaceVariant
     }
-    Surface(color = bg, shape = CircleShape, modifier = modifier) {
+    Surface(color = bg, shape = CircleShape, modifier = modifier.width(androidx.compose.foundation.layout.IntrinsicSize.Min).height(androidx.compose.foundation.layout.IntrinsicSize.Min)) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.padding(horizontal = Spacing.Small, vertical = Spacing.ExtraSmall),
