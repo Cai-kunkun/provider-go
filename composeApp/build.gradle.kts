@@ -36,7 +36,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)
             packageName = "provider-go"
-            packageVersion = "0.1.0"
+            packageVersion = "0.1.1"
             description = "Manage AI API providers and expose a unified local API gateway."
             vendor = "provider-go"
 
@@ -70,4 +70,24 @@ compose.desktop {
             }
         }
     }
+}
+
+/**
+ * Copies the application runtime classpath into build/dist-libs.
+ *
+ * Used by the AUR package, which installs plain jars and runs them with the
+ * system JRE instead of a jpackage image. The image's trimmed runtime and native
+ * launcher are unnecessary there and the launcher exits the JVM uncleanly.
+ */
+val syncRuntimeClasspath by tasks.registering(Sync::class) {
+    dependsOn(tasks.named("jar"))
+    from(configurations.getByName("runtimeClasspath"))
+    into(layout.buildDirectory.dir("dist-libs"))
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+}
+
+tasks.register("distLibs") {
+    dependsOn(syncRuntimeClasspath)
+    group = "distribution"
+    description = "Stage runtime jars for packaging (see the AUR PKGBUILD)."
 }
