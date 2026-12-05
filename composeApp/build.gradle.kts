@@ -39,7 +39,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)
             packageName = "provider-go"
-            packageVersion = "0.3.9"
+            packageVersion = "0.3.10"
             description = "Manage AI API providers and expose a unified local API gateway."
             vendor = "provider-go"
 
@@ -81,15 +81,40 @@ compose.desktop {
  * Used by the AUR package, which installs plain jars and runs them with the
  * system JRE instead of a jpackage image. The image's trimmed runtime and native
  * launcher are unnecessary there and the launcher exits the JVM uncleanly.
+ *
+ * Compose 1.13 splits several artifacts across two modules that publish the
+ * **same file name**: `org.jetbrains.compose.runtime:runtime-desktop` is an empty
+ * facade, while `androidx.compose.runtime:runtime-desktop` holds the classes.
+ * Flattening them with `EXCLUDE` let the empty one win, and the app died at
+ * startup with `NoClassDefFoundError: androidx/compose/runtime/MutableState`.
+ * Files are therefore grouped by name and the largest (that is, the one with
+ * content) is kept, rather than whichever the classpath happened to list first.
  */
-val syncRuntimeClasspath by tasks.registering(Sync::class) {
+val syncRuntimeClasspath by tasks.registering {
     dependsOn(tasks.named("jar"))
+    val outputDir = layout.buildDirectory.dir("dist-libs")
+    val moduleJar = tasks.named<Jar>("jar").flatMap { it.archiveFile }
     // The module's own jar is not part of runtimeClasspath when it resolves from
     // a project dependency graph, so add it explicitly.
-    from(tasks.named("jar"))
-    from(configurations.getByName("runtimeClasspath"))
-    into(layout.buildDirectory.dir("dist-libs"))
-    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    val runtimeFiles = configurations.getByName("runtimeClasspath").incoming.artifactView {
+        attributes { attribute(Attribute.of("artifactType", String::class.java), "jar") }
+    }.files
+    doLast {
+        val target = outputDir.get().asFile
+        // Recreate from scratch so a stale empty jar from an earlier layout
+        // cannot survive into the package.
+        target.deleteRecursively()
+        target.mkdirs()
+        val byName = sortedMapOf<String, File>()
+        (runtimeFiles.files + moduleJar.get().asFile).forEach { file ->
+            if (!file.name.endsWith(".jar")) return@forEach
+            val existing = byName[file.name]
+            val size = file.length()
+            if (existing == null || size > existing.length()) byName[file.name] = file
+        }
+        byName.values.forEach { it.copyTo(File(target, it.name), overwrite = true) }
+        logger.lifecycle("Staged {} runtime jars into {}", byName.size, target)
+    }
 }
 
 tasks.register("distLibs") {

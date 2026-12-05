@@ -8,7 +8,7 @@ plugins {
 
 allprojects {
     group = "dev.providergo"
-    version = "0.3.9"
+    version = "0.3.10"
 }
 
 subprojects {
